@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/ZhengweiHou/gorm_ibmdb v0.0.1
-	github.com/aif-go/ag-core v0.0.1-alpha.9
+	github.com/aif-go/ag-core v0.1.0
 	github.com/gin-gonic/gin v1.11.0
 	go.uber.org/fx v1.24.0
 	go.uber.org/zap v1.27.1

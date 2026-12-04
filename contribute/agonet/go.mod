@@ -14,7 +14,7 @@ require (
 	golang.org/x/sync v0.25.0
 )
 
-require github.com/aif-go/ag-core v0.0.1-alpha.9
+require github.com/aif-go/ag-core v0.1.0
 
 require (
 	github.com/kr/pretty v0.3.1 // indirect

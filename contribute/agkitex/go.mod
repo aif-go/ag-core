@@ -3,7 +3,7 @@ module github.com/aif-go/ag-core/contribute/agkitex
 go 1.26.0
 
 require (
-	github.com/aif-go/ag-core v0.0.1-alpha.9
+	github.com/aif-go/ag-core v0.1.0
 	github.com/cloudwego/kitex v0.15.2
 	github.com/kitex-contrib/registry-nacos v0.1.3
 	github.com/nacos-group/nacos-sdk-go v1.1.6

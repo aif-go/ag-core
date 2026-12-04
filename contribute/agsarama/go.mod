@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/IBM/sarama v1.46.3
-	github.com/aif-go/ag-core v0.0.1-alpha.9
+	github.com/aif-go/ag-core v0.1.0
 	go.uber.org/fx v1.24.0
 )
 

@@ -3,7 +3,7 @@ module github.com/aif-go/ag-core/contribute/aghertz
 go 1.26.0
 
 require (
-	github.com/aif-go/ag-core v0.0.1-alpha.9
+	github.com/aif-go/ag-core v0.1.0
 	github.com/bytedance/sonic v1.15.5
 	github.com/cloudwego/hertz v0.10.2
 	github.com/hertz-contrib/http2 v0.1.8
