@@ -35,6 +35,9 @@ func ParseIPPort(input string) ([]IpPort, error) {
 		if ip != nil {
 			// 是有效的IP地址，使用标准化格式
 			host = ip.String()
+		} else if isNumericIPv4Like(host) {
+			// 形如 256.256.256.256 的字符串既不是合法 IP，也不是合法域名
+			return nil, fmt.Errorf("无效的IP地址: %s", host)
 		}
 		// else {
 		// 	// 可能是域名，进行基本验证 TODO
@@ -70,6 +73,20 @@ func ParseIPPort(input string) ([]IpPort, error) {
 	}
 
 	return result, nil
+}
+
+// isNumericIPv4Like 判断字符串是否只由数字和点组成，且至少包含一个点。
+// 这类字符串如果 net.ParseIP 失败，就不应再按域名接受。
+func isNumericIPv4Like(host string) bool {
+	if !strings.Contains(host, ".") {
+		return false
+	}
+	for _, r := range host {
+		if (r < '0' || r > '9') && r != '.' {
+			return false
+		}
+	}
+	return true
 }
 
 type IpPort struct {

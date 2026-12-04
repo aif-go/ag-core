@@ -76,7 +76,7 @@ func (n *AgNacosResolver) Resolve(_ context.Context, desc string) (discovery.Res
 		Clusters:    []string{n.opts.cluster},
 	})
 	if err != nil {
-		return discovery.Result{}, err
+		return discovery.Result{}, fmt.Errorf("select instances for %v failed: %w", desc, err)
 	}
 	if len(res) == 0 {
 		return discovery.Result{}, fmt.Errorf("no instance remains for %v", desc)
