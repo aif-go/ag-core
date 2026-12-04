@@ -83,7 +83,7 @@ func generateCompileSet(t *testing.T, genRoot string, cases []struct {
 // setupCompileModule 写临时模块 go.mod 与临时 go.work，返回 go build 命令。
 func setupCompileModule(t *testing.T, genRoot, goWorkPath, agcoreRoot string) *exec.Cmd {
 	t.Helper()
-	goMod := "module compilegen\n\ngo 1.24.8\n\nrequire (\n\tgithub.com/shopspring/decimal v1.4.0\n\tgorm.io/gorm v1.31.2\n\tgorm.io/plugin/optimisticlock v1.1.3\n\tgopkg.in/yaml.v2 v2.4.0\n)\n"
+	goMod := "module compilegen\n\ngo 1.26.0\n\nrequire (\n	github.com/shopspring/decimal v1.4.0\n	gorm.io/gorm v1.31.2\n	gorm.io/plugin/optimisticlock v1.1.3\n	gopkg.in/yaml.v2 v2.4.0\n)\n"
 	if err := os.WriteFile(filepath.Join(genRoot, "go.mod"), []byte(goMod), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func setupCompileModule(t *testing.T, genRoot, goWorkPath, agcoreRoot string) *e
 		filepath.ToSlash(agcoreRoot),
 		filepath.ToSlash(filepath.Join(agcoreRoot, "contribute", "agdb")),
 	}
-	goWork := "go 1.24.8\n\nuse (\n\t" + strings.Join(useDirs, "\n\t") + "\n)\n"
+	goWork := "go 1.26.0\n\nuse (\n	" + strings.Join(useDirs, "\n	") + "\n)\n"
 	if err := os.WriteFile(goWorkPath, []byte(goWork), 0644); err != nil {
 		t.Fatal(err)
 	}
