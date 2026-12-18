@@ -70,3 +70,51 @@ func TestDiscoverAndRenderPlugins(t *testing.T) {
 		t.Fatalf("missing generated header:\n%s", text)
 	}
 }
+
+func TestRunPluginsAddWithLocalModule(t *testing.T) {
+	// 1. 创建一个带 ag.plugins 的本地插件模块（不依赖外网，使用 replace 指向本地目录）
+	pluginDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pluginDir, "go.mod"), []byte("module example.com/mockplugin\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, PluginsDescriptorFile), []byte("./auto\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(pluginDir, "auto"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "auto", "auto.go"), []byte("package auto\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 创建主项目并 replace 本地插件模块
+	appDir := t.TempDir()
+	appGoMod := "module example.com/myapp\n\ngo 1.26.0\n\nreplace example.com/mockplugin => " + pluginDir + "\n"
+	if err := os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(appGoMod), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. 模拟 aggo plugins add example.com/mockplugin@v0.0.0（本地 replace 可用任意版本或直接 go get）
+	if err := RunPluginsAdd([]string{"example.com/mockplugin@v0.0.0"}, Options{Dir: appDir, Out: defaultOutputFile}); err != nil {
+		t.Fatalf("RunPluginsAdd failed: %v", err)
+	}
+
+	genBytes, err := os.ReadFile(filepath.Join(appDir, defaultOutputFile))
+	if err != nil {
+		t.Fatalf("read generated file failed: %v", err)
+	}
+	if !strings.Contains(string(genBytes), `_ "example.com/mockplugin/auto"`) {
+		t.Fatalf("expected mockplugin/auto in zz_plugins_gen.go, got:\n%s", string(genBytes))
+	}
+
+	modBytes, err := os.ReadFile(filepath.Join(appDir, "go.mod"))
+	if err != nil {
+		t.Fatalf("read app go.mod failed: %v", err)
+	}
+	if !strings.Contains(string(modBytes), "example.com/mockplugin") {
+		t.Fatalf("expected example.com/mockplugin retained in go.mod after tidy, got:\n%s", string(modBytes))
+	}
+}

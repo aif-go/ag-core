@@ -46,11 +46,28 @@ and generate a blank-import file (zz_plugins_gen.go) for zero-code plugin wiring
 	},
 }
 
+var cmdPluginsAdd = &cobra.Command{
+	Use:   "add <module[@version]...>",
+	Short: "Fetch plugin module(s), regenerate zz_plugins_gen.go, and run go mod tidy",
+	Long: `Atomically run "go get <module...>", regenerate zz_plugins_gen.go via "aggo plugins",
+and run "go mod tidy" so newly added SPI plugins are never pruned by go mod tidy.`,
+	Args: cobra.MinimumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return RunPluginsAdd(args, Options{
+			Dir:     flagDir,
+			Out:     flagOut,
+			Pkg:     flagPkg,
+			Exclude: flagExclude,
+		})
+	},
+}
+
 func init() {
-	cmdPlugins.Flags().StringVarP(&flagDir, "dir", "d", ".", "target Go project directory")
-	cmdPlugins.Flags().StringVarP(&flagOut, "out", "o", defaultOutputFile, "output generated Go file path (relative to --dir if not absolute)")
-	cmdPlugins.Flags().StringVarP(&flagPkg, "pkg", "p", "", "target package name (auto-detected if empty)")
-	cmdPlugins.Flags().StringSliceVar(&flagExclude, "exclude", nil, "plugin import paths to exclude")
+	cmdPlugins.PersistentFlags().StringVarP(&flagDir, "dir", "d", ".", "target Go project directory")
+	cmdPlugins.PersistentFlags().StringVarP(&flagOut, "out", "o", defaultOutputFile, "output generated Go file path (relative to --dir if not absolute)")
+	cmdPlugins.PersistentFlags().StringVarP(&flagPkg, "pkg", "p", "", "target package name (auto-detected if empty)")
+	cmdPlugins.PersistentFlags().StringSliceVar(&flagExclude, "exclude", nil, "plugin import paths to exclude")
+	cmdPlugins.AddCommand(cmdPluginsAdd)
 	rootcmd.RegCommand(cmdPlugins)
 }
 
@@ -60,6 +77,43 @@ type Options struct {
 	Out     string
 	Pkg     string
 	Exclude []string
+}
+
+// RunPluginsAdd 原子执行：go get <modules...> -> RunPluginsGen -> go mod tidy，
+// 防止新增仅通过 ag.plugins 声明的插件被 go mod tidy 误删。
+func RunPluginsAdd(modules []string, opts Options) error {
+	if len(modules) == 0 {
+		return fmt.Errorf("at least one module argument is required")
+	}
+	dir := opts.Dir
+	if dir == "" {
+		dir = "."
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("resolve project dir: %w", err)
+	}
+
+	getArgs := append([]string{"get"}, modules...)
+	if err := runGoCommand(absDir, getArgs...); err != nil {
+		return err
+	}
+	if err := RunPluginsGen(opts); err != nil {
+		return err
+	}
+	return runGoCommand(absDir, "mod", "tidy")
+}
+
+func runGoCommand(dir string, args ...string) error {
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("go %s failed: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
 }
 
 type goListModule struct {
