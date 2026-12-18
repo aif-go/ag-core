@@ -18,6 +18,7 @@ import (
 	"github.com/aif-go/ag-core/ag/ag_log"
 	"github.com/aif-go/ag-core/ag/ag_log/agslog"
 	"github.com/aif-go/ag-core/ag/ag_server"
+	"github.com/aif-go/ag-core/ag/ag_service"
 	"github.com/aif-go/ag-core/internal/bootstrap"
 	"go.uber.org/fx"
 )
@@ -413,6 +414,7 @@ func BuildMainApp(artifacts *BootstrapArtifacts, mainOpts []fx.Option, condOpts 
 	binder := ag_conf.NewConfigurationPropertiesBinderWithWatcher(artifacts.rawEnv, wm)
 
 	coreMainOpts := []fx.Option{
+		ag_service.FxAgServiceMode,
 		fx.Supply(
 			fx.Annotate(artifacts.ReadOnlyEnv, fx.As(new(IReadOnlyEnvironment))),
 			fx.Annotate(artifacts.ReadOnlyEnv, fx.As(new(ag_conf.IPropertyResolver))),
