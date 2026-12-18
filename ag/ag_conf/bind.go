@@ -28,6 +28,7 @@ var (
 	ErrUnsupportedType = errors.New("unsupported type")
 )
 
+// Deprecated: use instance-injected IBinder instead of package-level Binder.
 var Binder IBinder
 
 type IBinder interface {
@@ -38,19 +39,25 @@ type IBinder interface {
 
 // ConfigurationPropertiesBinder 配置属性绑定器
 type ConfigurationPropertiesBinder struct {
-	env IConfigurableEnvironment
-	// propertySources IPropertySources
+	env     IConfigurableEnvironment
+	watcher *WatcherManager
 }
 
-// NewConfigurationPropertiesBinder 创建一个配置属性绑定器
+// NewConfigurationPropertiesBinder 创建一个配置属性绑定器（默认使用全局 WatcherM）
+// Deprecated: use NewConfigurationPropertiesBinderWithWatcher for explicit lifecycle ownership.
 func NewConfigurationPropertiesBinder(env IConfigurableEnvironment) *ConfigurationPropertiesBinder {
-	cpb := &ConfigurationPropertiesBinder{}
-
-	cpb.env = env
-	// cpb.propertySources = env.GetPropertySources()
-
+	cpb := NewConfigurationPropertiesBinderWithWatcher(env, WatcherM)
 	Binder = cpb
 	return cpb
+}
+
+// NewConfigurationPropertiesBinderWithWatcher 创建一个绑定到指定 WatcherManager 的配置属性绑定器。
+// 当 wm 为 nil 时（如 bootstrap 阶段），仅执行一次性绑定，不注册运行期热刷新监听。
+func NewConfigurationPropertiesBinderWithWatcher(env IConfigurableEnvironment, wm *WatcherManager) *ConfigurationPropertiesBinder {
+	return &ConfigurationPropertiesBinder{
+		env:     env,
+		watcher: wm,
+	}
 }
 
 // GetEnv 获取配置环境
@@ -113,10 +120,10 @@ func (cpb *ConfigurationPropertiesBinder) Bind(i any, name ...string) error {
 
 // BindValue 绑定值
 func (cpb *ConfigurationPropertiesBinder) BindValue(bctx context.Context, v reflect.Value, param BindParam) (rterr error) {
-	// 默认所有Binder对象都自动刷新 TODO 刷新续精确控制，添加autorefresh标签功能
-	if bctx.Value(KEY_BindWatched) == nil && v.Kind() != reflect.Pointer {
+	// 默认所有带 watcher 的 Binder 对象都自动刷新；无 watcher（bootstrap 阶段）仅做一次性绑定
+	if bctx.Value(KEY_BindWatched) == nil && v.Kind() != reflect.Pointer && cpb.watcher != nil {
 		bctx = context.WithValue(bctx, KEY_BindWatched, true)
-		WatcherM.RegChangeListener(param.Key, func(ck, cv string) {
+		cpb.watcher.RegChangeListener(param.Key, func(ck, cv string) {
 			rbctx := context.WithValue(context.Background(), KEY_BindWatched, true)
 			cpb.BindValue(rbctx, v, param)
 		})

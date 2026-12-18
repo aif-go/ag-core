@@ -1,0 +1,487 @@
+package ag
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/aif-go/ag-core/ag/ag_app"
+	"github.com/aif-go/ag-core/ag/ag_conf"
+	"github.com/aif-go/ag-core/ag/ag_crypto"
+	"github.com/aif-go/ag-core/ag/ag_log"
+	"github.com/aif-go/ag-core/ag/ag_log/agslog"
+	"github.com/aif-go/ag-core/ag/ag_server"
+	"github.com/aif-go/ag-core/internal/bootstrap"
+	"go.uber.org/fx"
+)
+
+type bootstrapBinderAdapter struct {
+	inner ag_conf.IBinder
+}
+
+func (b *bootstrapBinderAdapter) Bind(i any, name ...string) error {
+	return b.inner.Bind(i, name...)
+}
+
+type readOnlyEnvironment struct {
+	env *ag_conf.StandardEnvironment
+}
+
+func (r *readOnlyEnvironment) ContainsProperty(key string) bool { return r.env.ContainsProperty(key) }
+func (r *readOnlyEnvironment) GetProperty(key string) string    { return r.env.GetProperty(key) }
+func (r *readOnlyEnvironment) GetPropertyDefault(key, def string) string {
+	return r.env.GetPropertyDefault(key, def)
+}
+func (r *readOnlyEnvironment) GetRequiredProperty(key string) (string, error) {
+	return r.env.GetRequiredProperty(key)
+}
+func (r *readOnlyEnvironment) ResolvePlaceholders(text string) string {
+	return r.env.ResolvePlaceholders(text)
+}
+func (r *readOnlyEnvironment) ResolveRequiredPlaceholders(text string) (string, error) {
+	return r.env.ResolveRequiredPlaceholders(text)
+}
+func (r *readOnlyEnvironment) Explain(key string) ag_conf.PropertyTrace {
+	return r.env.Explain(key)
+}
+
+type cryptoConfig struct {
+	Strict bool `value:"${strict:false}"`
+}
+
+type providerEntry struct {
+	provider ag_conf.ConfigSourceProvider
+	refs     []ag_conf.SourceRef
+}
+
+// BootstrapArtifacts 保存 bootstrap 容器向主容器交接的值级产物。
+type BootstrapArtifacts struct {
+	ReadOnlyEnv   IReadOnlyEnvironment
+	Logger        *slog.Logger
+	Registry      *ag_crypto.EncryptorRegistry
+	RingBuffer    *ag_log.RingBufferHandler
+	StrictCrypto  bool
+	rawEnv        *ag_conf.StandardEnvironment
+	providerRefs  []providerEntry
+	bootApp       *fx.App
+	prevDefLogger *slog.Logger
+}
+
+// Stop 在主容器完全停止后关闭 bootstrap 容器，并恢复先前的默认日志器。
+func (ba *BootstrapArtifacts) Stop(ctx context.Context) error {
+	if ba == nil {
+		return nil
+	}
+	var err error
+	if ba.bootApp != nil {
+		err = ba.bootApp.Stop(ctx)
+	}
+	if ba.prevDefLogger != nil {
+		slog.SetDefault(ba.prevDefLogger)
+	}
+	return err
+}
+
+// RunWithContext 启动双容器应用并阻塞至信号或 ctx 取消，按 Main.Stop -> Boot.Stop 顺序优雅停机。
+// 会自动合并通过 RegisterModule 登记的模块与本次显式传入的 modules。
+func RunWithContext(ctx context.Context, modules ...any) error {
+	allModules := append(getRegisteredModules(), modules...)
+	bootOpts, mainOpts, condOpts, err := splitModules(allModules...)
+	if err != nil {
+		return err
+	}
+
+	artifacts, err := StartBootstrap(ctx, bootOpts...)
+	if err != nil {
+		return err
+	}
+
+	mainApp, err := BuildMainApp(artifacts, mainOpts, condOpts)
+	if err != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = artifacts.Stop(stopCtx)
+		cancel()
+		return err
+	}
+
+	if err := mainApp.Start(ctx); err != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = artifacts.Stop(stopCtx)
+		cancel()
+		return fmt.Errorf("main container start failed: %w", err)
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	select {
+	case <-sigCh:
+		artifacts.Logger.Info("received termination signal")
+	case <-ctx.Done():
+		artifacts.Logger.Info("context canceled")
+	}
+	signal.Stop(sigCh)
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	mainErr := mainApp.Stop(stopCtx)
+	bootErr := artifacts.Stop(stopCtx)
+	return errors.Join(mainErr, bootErr)
+}
+
+func splitModules(modules ...any) (bootOpts []fx.Option, mainOpts []fx.Option, condOpts []ConditionalOpt, err error) {
+	for _, m := range modules {
+		switch v := m.(type) {
+		case nil:
+			continue
+		case StagedModule:
+			bootOpts = append(bootOpts, v.Bootstrap...)
+			mainOpts = append(mainOpts, v.Main...)
+		case *StagedModule:
+			if v != nil {
+				bootOpts = append(bootOpts, v.Bootstrap...)
+				mainOpts = append(mainOpts, v.Main...)
+			}
+		case fx.Option:
+			mainOpts = append(mainOpts, v)
+		case ConditionalOpt:
+			condOpts = append(condOpts, v)
+		default:
+			return nil, nil, nil, fmt.Errorf("ag.Run: unsupported module type %T", m)
+		}
+	}
+	return bootOpts, mainOpts, condOpts, nil
+}
+
+type bootInProviders struct {
+	fx.In
+	Providers []ag_conf.ConfigSourceProvider `group:"ag_conf.providers"`
+}
+
+type bootInCrypto struct {
+	fx.In
+	Factories []ag_crypto.EncryptorFactory      `group:"agcrypto.factories"`
+	Items     []ag_crypto.EncryptorRegistration `group:"agcrypto.encryptors"`
+}
+
+// StartBootstrap 执行七阶段引导容器初始化并返回交接产物。
+func StartBootstrap(ctx context.Context, extraBootOpts ...fx.Option) (*BootstrapArtifacts, error) {
+	// Stage 0: 日志环形缓冲接管 slog.SetDefault
+	prevLogger := slog.Default()
+	ring := ag_log.NewRingBufferHandler(2048, slog.LevelDebug)
+	slog.SetDefault(slog.New(ring))
+	slog.Info("bootstrap stage [RingBuffer] ready")
+
+	var artifacts *BootstrapArtifacts
+
+	baseBootOpts := []fx.Option{
+		fx.NopLogger,
+		fx.Supply(ring),
+		fx.Provide(
+			// Stage 1: EnvReady + BootstrapBinder
+			func() (*ag_conf.StandardEnvironment, ag_conf.IConfigurableEnvironment, BootstrapBinder, bootstrap.EnvReady, error) {
+				env, err := ag_conf.NewStandardEnvironment()
+				if err != nil {
+					return nil, nil, nil, bootstrap.EnvReady{}, fmt.Errorf("bootstrap stage [EnvReady] failed: %w", err)
+				}
+				binder := &bootstrapBinderAdapter{
+					inner: ag_conf.NewConfigurationPropertiesBinderWithWatcher(env, nil),
+				}
+				slog.Info("bootstrap stage [EnvReady] completed")
+				return env, env, binder, bootstrap.EnvReady{}, nil
+			},
+
+			// Stage 2: LocalConfLoaded
+			func(_ bootstrap.EnvReady, env *ag_conf.StandardEnvironment) (bootstrap.LocalConfLoaded, error) {
+				if err := ag_conf.LoadLocalConfigFilesOnly(env); err != nil {
+					return bootstrap.LocalConfLoaded{}, fmt.Errorf("bootstrap stage [LocalConfLoaded] failed: %w", err)
+				}
+				slog.Info("bootstrap stage [LocalConfLoaded] completed")
+				return bootstrap.LocalConfLoaded{}, nil
+			},
+
+			// Stage 3: EncryptorsReady (只允许读取本地/环境变量/-D)
+			func(_ bootstrap.LocalConfLoaded, binder BootstrapBinder, in bootInCrypto) (*ag_crypto.EncryptorRegistry, *cryptoConfig, bootstrap.EncryptorsReady, error) {
+				reg := ag_crypto.NewEncryptorRegistry()
+				if err := reg.Register("base64", "", ag_crypto.Base64Encryptor); err != nil {
+					return nil, nil, bootstrap.EncryptorsReady{}, fmt.Errorf("bootstrap stage [EncryptorsReady] failed: %w", err)
+				}
+				if err := reg.SetDefault(ag_crypto.Base64Encryptor); err != nil {
+					return nil, nil, bootstrap.EncryptorsReady{}, fmt.Errorf("bootstrap stage [EncryptorsReady] failed: %w", err)
+				}
+				for _, fac := range in.Factories {
+					if fac == nil {
+						continue
+					}
+					regs, err := fac(binder)
+					if err != nil {
+						return nil, nil, bootstrap.EncryptorsReady{}, fmt.Errorf("bootstrap stage [EncryptorsReady] failed: %w", err)
+					}
+					for _, item := range regs {
+						if err := reg.Register(item.Name, item.KeyID, item.Enc); err != nil {
+							return nil, nil, bootstrap.EncryptorsReady{}, fmt.Errorf("bootstrap stage [EncryptorsReady] failed: %w", err)
+						}
+					}
+				}
+				for _, item := range in.Items {
+					if err := reg.Register(item.Name, item.KeyID, item.Enc); err != nil {
+						return nil, nil, bootstrap.EncryptorsReady{}, fmt.Errorf("bootstrap stage [EncryptorsReady] failed: %w", err)
+					}
+				}
+				cc := &cryptoConfig{}
+				if err := binder.Bind(cc, "ag.crypto"); err != nil {
+					return nil, nil, bootstrap.EncryptorsReady{}, fmt.Errorf("bootstrap stage [EncryptorsReady] bind ag.crypto failed: %w", err)
+				}
+				slog.Info("bootstrap stage [EncryptorsReady] completed", "strict", cc.Strict)
+				return reg, cc, bootstrap.EncryptorsReady{}, nil
+			},
+
+			// Stage 4: LocalSecretsReady (解密本地与环境变量源，确保配置中心连线密码可用)
+			func(_ bootstrap.EncryptorsReady, env *ag_conf.StandardEnvironment, reg *ag_crypto.EncryptorRegistry, cc *cryptoConfig) (bootstrap.LocalSecretsReady, error) {
+				audit, err := ag_conf.DecryptPropertySources(env, ag_conf.DecryptOptions{
+					Registry:           reg,
+					Strict:             cc.Strict,
+					SourcePrefixFilter: []string{ag_conf.SourceKeySysPrefix, ag_conf.SourceKeyLocalPrefix},
+				})
+				if err != nil {
+					return bootstrap.LocalSecretsReady{}, fmt.Errorf("bootstrap stage [LocalSecretsReady] failed: %w", err)
+				}
+				if audit != nil && len(audit.LegacyKeys) > 0 {
+					slog.Warn("local unnamed cipher keys decrypted with default base64 encryptor", "keys", audit.LegacyKeys)
+				}
+				slog.Info("bootstrap stage [LocalSecretsReady] completed")
+				return bootstrap.LocalSecretsReady{}, nil
+			},
+
+			// Stage 5: RemoteConfLoaded -> SecretsReady
+			func(_ bootstrap.LocalSecretsReady, env *ag_conf.StandardEnvironment, binder BootstrapBinder, reg *ag_crypto.EncryptorRegistry, cc *cryptoConfig, in bootInProviders) ([]providerEntry, bootstrap.RemoteConfLoaded, bootstrap.SecretsReady, error) {
+				var entries []providerEntry
+				type loadedRef struct {
+					ref ag_conf.SourceRef
+					ps  ag_conf.IPropertySource
+				}
+				var allLoaded []loadedRef
+
+				for _, p := range in.Providers {
+					if p == nil {
+						continue
+					}
+					refs, err := p.DiscoverRefs(binder)
+					if err != nil {
+						return nil, bootstrap.RemoteConfLoaded{}, bootstrap.SecretsReady{}, fmt.Errorf("bootstrap stage [RemoteConfLoaded] discover %s failed: %w", p.Name(), err)
+					}
+					if len(refs) == 0 {
+						continue
+					}
+					entries = append(entries, providerEntry{provider: p, refs: refs})
+					for _, ref := range refs {
+						raws, err := p.Load(ctx, ref)
+						if err != nil {
+							if ref.Optional {
+								slog.Warn("optional remote config skipped", "provider", p.Name(), "businessID", ref.BusinessID, "err", err)
+								continue
+							}
+							return nil, bootstrap.RemoteConfLoaded{}, bootstrap.SecretsReady{}, fmt.Errorf("bootstrap stage [RemoteConfLoaded] load %s/%s failed: %w", p.Name(), ref.BusinessID, err)
+						}
+						for _, raw := range raws {
+							ps, err := raw.ToPropertySource()
+							if err != nil {
+								return nil, bootstrap.RemoteConfLoaded{}, bootstrap.SecretsReady{}, fmt.Errorf("bootstrap stage [RemoteConfLoaded] parse %s failed: %w", raw.Name, err)
+							}
+							allLoaded = append(allLoaded, loadedRef{ref: ref, ps: ps})
+						}
+					}
+				}
+
+				sort.SliceStable(allLoaded, func(i, j int) bool {
+					return allLoaded[i].ref.Order < allLoaded[j].ref.Order
+				})
+
+				pss := env.GetPropertySources()
+				for i := len(allLoaded) - 1; i >= 0; i-- {
+					item := allLoaded[i]
+					anchor := item.ref.Anchor
+					if anchor == "" {
+						anchor = ag_conf.SourceKeySystemEnvironment
+					}
+					after := item.ref.Position == ag_conf.AnchorAfter
+					if err := pss.InsertSourcePairAt(anchor, after, item.ps, nil); err != nil {
+						pss.AddLast(item.ps)
+					}
+				}
+				slog.Info("bootstrap stage [RemoteConfLoaded] completed", "sources", len(allLoaded))
+
+				audit, err := ag_conf.DecryptPropertySources(env, ag_conf.DecryptOptions{
+					Registry: reg,
+					Strict:   cc.Strict,
+				})
+				if err != nil {
+					return nil, bootstrap.RemoteConfLoaded{}, bootstrap.SecretsReady{}, fmt.Errorf("bootstrap stage [SecretsReady] failed: %w", err)
+				}
+				if audit != nil && len(audit.LegacyKeys) > 0 {
+					slog.Warn("unnamed cipher keys decrypted with default base64 encryptor; consider migrating or enabling ag.crypto.strict", "keys", audit.LegacyKeys)
+				}
+				slog.Info("bootstrap stage [SecretsReady] completed")
+				return entries, bootstrap.RemoteConfLoaded{}, bootstrap.SecretsReady{}, nil
+			},
+
+			// Stage 6: LoggerReady (若外部未提供自定义 ag_bootstrap_logger，则构造默认 text logger)
+			func(_ bootstrap.SecretsReady, ring *ag_log.RingBufferHandler, in struct {
+				fx.In
+				CustomLogger *slog.Logger `name:"ag_bootstrap_logger" optional:"true"`
+			}) (*slog.Logger, bootstrap.LoggerReady, error) {
+				logger := in.CustomLogger
+				if logger == nil {
+					logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+				}
+				agslog.SetDefaultTop(logger)
+				if _, err := ring.FlushTo(ctx, logger.Handler()); err != nil {
+					return nil, bootstrap.LoggerReady{}, fmt.Errorf("bootstrap stage [LoggerReady] flush failed: %w", err)
+				}
+				logger.Info("bootstrap stage [LoggerReady] completed")
+				return logger, bootstrap.LoggerReady{}, nil
+			},
+
+			// Stage 7: 打包交接产物
+			func(
+				_ bootstrap.LoggerReady,
+				env *ag_conf.StandardEnvironment,
+				logger *slog.Logger,
+				reg *ag_crypto.EncryptorRegistry,
+				cc *cryptoConfig,
+				ring *ag_log.RingBufferHandler,
+				entries []providerEntry,
+			) *BootstrapArtifacts {
+				return &BootstrapArtifacts{
+					ReadOnlyEnv:  &readOnlyEnvironment{env: env},
+					Logger:       logger,
+					Registry:     reg,
+					RingBuffer:   ring,
+					StrictCrypto: cc.Strict,
+					rawEnv:       env,
+					providerRefs: entries,
+				}
+			},
+		),
+		fx.Populate(&artifacts),
+	}
+
+	allBootOpts := append(baseBootOpts, extraBootOpts...)
+	bootApp := fx.New(allBootOpts...)
+	if err := bootApp.Err(); err != nil {
+		slog.SetDefault(prevLogger)
+		return nil, err
+	}
+	if err := bootApp.Start(ctx); err != nil {
+		slog.SetDefault(prevLogger)
+		return nil, err
+	}
+	artifacts.bootApp = bootApp
+	artifacts.prevDefLogger = prevLogger
+	return artifacts, nil
+}
+
+// BuildMainApp 消费 bootstrap 产物，计算条件装配并构造主容器 fx.App。
+// 注意：主容器仅提供 IReadOnlyEnvironment 与业务 IBinder，严禁提供 IConfigurableEnvironment 与 BootstrapBinder。
+func BuildMainApp(artifacts *BootstrapArtifacts, mainOpts []fx.Option, condOpts []ConditionalOpt) (*fx.App, error) {
+	if artifacts == nil {
+		return nil, fmt.Errorf("bootstrap artifacts is nil")
+	}
+
+	var skipped []string
+	var enabledCondOpts []fx.Option
+	for _, co := range condOpts {
+		if co.Predicate == nil || co.Predicate(artifacts.ReadOnlyEnv) {
+			enabledCondOpts = append(enabledCondOpts, co.Option)
+		} else {
+			skipped = append(skipped, co.Name)
+		}
+	}
+
+	wm := ag_conf.NewWatcherManagerInstance(artifacts.rawEnv)
+	wm.SetDecryptOptions(ag_conf.DecryptOptions{
+		Registry: artifacts.Registry,
+		Strict:   artifacts.StrictCrypto,
+	})
+	binder := ag_conf.NewConfigurationPropertiesBinderWithWatcher(artifacts.rawEnv, wm)
+
+	coreMainOpts := []fx.Option{
+		fx.Supply(
+			fx.Annotate(artifacts.ReadOnlyEnv, fx.As(new(IReadOnlyEnvironment))),
+			fx.Annotate(artifacts.ReadOnlyEnv, fx.As(new(ag_conf.IPropertyResolver))),
+			artifacts.Logger,
+			artifacts.Registry,
+			artifacts.RingBuffer,
+			wm,
+			fx.Annotate(binder, fx.As(new(ag_conf.IBinder))),
+		),
+		fx.Provide(
+			fx.Annotate(
+				ag_conf.NewWatcherServer,
+				fx.As(new(ag_server.Server)),
+				fx.ResultTags(`group:"ag_servers"`),
+			),
+			func(in struct {
+				fx.In
+				Servers []ag_server.Server `group:"ag_servers"`
+			}, lc fx.Lifecycle) *ag_app.App {
+				app := &ag_app.App{
+					Servers: in.Servers,
+					Logger:  artifacts.Logger,
+				}
+				lc.Append(fx.Hook{
+					OnStart: func(ctx context.Context) error { return app.Start(ctx) },
+					OnStop:  func(ctx context.Context) error { return app.Stop(ctx) },
+				})
+				return app
+			},
+		),
+		fx.Invoke(func(lc fx.Lifecycle, _ *ag_app.App) {
+			for _, entry := range artifacts.providerRefs {
+				e := entry
+				lc.Append(fx.Hook{
+					OnStart: func(ctx context.Context) error {
+						err := e.provider.Watch(ctx, e.refs, wm.NotifyChange)
+						if err != nil && !errors.Is(err, ag_conf.ErrWatchNotSupported) {
+							return fmt.Errorf("start watch for provider %s: %w", e.provider.Name(), err)
+						}
+						return nil
+					},
+				})
+			}
+		}),
+	}
+
+	allOpts := make([]fx.Option, 0, len(coreMainOpts)+len(mainOpts)+len(enabledCondOpts))
+	allOpts = append(allOpts, coreMainOpts...)
+	allOpts = append(allOpts, mainOpts...)
+	allOpts = append(allOpts, enabledCondOpts...)
+
+	app := fx.New(allOpts...)
+	if err := app.Err(); err != nil {
+		if len(skipped) > 0 && strings.Contains(err.Error(), "missing type") {
+			return nil, fmt.Errorf("main container assembly failed (skipped conditional modules: %v): %w", skipped, err)
+		}
+		return nil, fmt.Errorf("main container assembly failed: %w", err)
+	}
+	return app, nil
+}
+
+type callbackWatcher struct {
+	pss []ag_conf.IPropertySource
+}
+
+func (c *callbackWatcher) Start(_ context.Context, doChange ag_conf.ChangePropertySources) {
+	if len(c.pss) > 0 {
+		doChange(c.pss)
+	}
+}
+
+func (c *callbackWatcher) Stop() {}

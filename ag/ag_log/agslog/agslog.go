@@ -44,11 +44,23 @@ func TopLogger() *slog.Logger {
 	return topLogger.Load()
 }
 
-// SetDefaultTop 设置默认的顶层slog.Logger
-// func SetDefaultTop(l *slog.Logger) {
-// 	topLogger.Store(l)
-// }
+// SetDefaultTop 设置默认的顶层 slog.Logger，并同步接管标准库 slog.Default()。
+func SetDefaultTop(l *slog.Logger) {
+	if l == nil {
+		return
+	}
+	topLogger.Store(l)
+	slog.SetDefault(l)
+}
 
 func DefaultBuilder() *Builder {
 	return builder.Load()
+}
+
+// SetDefaultBuilder 设置默认的日志 Builder。
+func SetDefaultBuilder(b *Builder) {
+	if b == nil {
+		return
+	}
+	builder.Store(b)
 }
