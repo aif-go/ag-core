@@ -6,7 +6,22 @@
 
 ## 1. 推荐接入方式（Bootstrap 双容器模式）
 
-在 `ag.Run(...)` 中直接传入 [`agnacos.FxNacosConfigStagedModule()`](file:///home/antigravity/aif-go/ag-core/contribute/agnacos/staged_module.go)：
+### 方式一：空导入自动装配（推荐，配合单行 `ag.Run()`）
+
+```go
+import (
+	"github.com/aif-go/ag-core/ag"
+	_ "github.com/aif-go/ag-core/contribute/agnacos/auto" // 自动注册 FxNacosConfigStagedModule
+)
+
+func main() {
+	ag.Run()
+}
+```
+
+### 方式二：显式传入 `StagedModule`
+
+在 `ag.Run(...)` 或 `ag.RegisterModule(...)` 中传入 [`agnacos.FxNacosConfigStagedModule()`](file:///home/antigravity/aif-go/ag-core/contribute/agnacos/staged_module.go)：
 
 ```go
 ag.Run(
