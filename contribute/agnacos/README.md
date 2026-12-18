@@ -6,17 +6,28 @@
 
 ## 1. 推荐接入方式（Bootstrap 双容器模式）
 
-### 方式一：空导入自动装配（推荐，配合单行 `ag.Run()`）
+### 方式一：空导入自动装配（推荐，配合单行 `ag.Run()` + `aggo plugins`）
 
+模块根目录已内置 [ag.plugins](file:///home/antigravity/aif-go/ag-core/contribute/agnacos/ag.plugins) 声明文件（类比 `spring.factories`）。在业务项目中只需执行一次 `aggo plugins`（或配置 `//go:generate aggo plugins`），即可自动扫描依赖并生成 `zz_plugins_gen.go`；`main.go` 与业务代码全程零手写导入：
+
+```go
+// main.go
+//go:generate aggo plugins
+package main
+
+import "github.com/aif-go/ag-core/ag"
+
+func main() {
+	ag.Run()
+}
+```
+
+手动引入空导入写法：
 ```go
 import (
 	"github.com/aif-go/ag-core/ag"
 	_ "github.com/aif-go/ag-core/contribute/agnacos/auto" // 自动注册 FxNacosConfigStagedModule
 )
-
-func main() {
-	ag.Run()
-}
 ```
 
 ### 方式二：显式传入 `StagedModule`

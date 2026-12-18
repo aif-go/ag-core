@@ -1,0 +1,2 @@
+# 声明本模块对外提供的自动装配包（供 aggo plugins 扫描生成 zz_plugins_gen.go）
+./auto

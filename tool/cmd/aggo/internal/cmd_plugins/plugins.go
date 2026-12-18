@@ -1,0 +1,263 @@
+package cmd_plugins
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/aif-go/ag-core/tool/cmd/aggo/internal/rootcmd"
+	"github.com/spf13/cobra"
+)
+
+const (
+	// PluginsDescriptorFile 每个模块根目录下的自动装配声明文件名（类比 META-INF/spring/AutoConfiguration.imports）
+	PluginsDescriptorFile = "ag.plugins"
+	defaultOutputFile     = "zz_plugins_gen.go"
+)
+
+var (
+	flagDir     string
+	flagOut     string
+	flagPkg     string
+	flagExclude []string
+)
+
+var cmdPlugins = &cobra.Command{
+	Use:   "plugins",
+	Short: "Scan ag.plugins descriptors across dependencies and generate zz_plugins_gen.go",
+	Long: `Scan ag.plugins descriptor files in Go module dependencies (via go list -m -json all)
+and generate a blank-import file (zz_plugins_gen.go) for zero-code plugin wiring with ag.Run().`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return RunPluginsGen(Options{
+			Dir:     flagDir,
+			Out:     flagOut,
+			Pkg:     flagPkg,
+			Exclude: flagExclude,
+		})
+	},
+}
+
+func init() {
+	cmdPlugins.Flags().StringVarP(&flagDir, "dir", "d", ".", "target Go project directory")
+	cmdPlugins.Flags().StringVarP(&flagOut, "out", "o", defaultOutputFile, "output generated Go file path (relative to --dir if not absolute)")
+	cmdPlugins.Flags().StringVarP(&flagPkg, "pkg", "p", "", "target package name (auto-detected if empty)")
+	cmdPlugins.Flags().StringSliceVar(&flagExclude, "exclude", nil, "plugin import paths to exclude")
+	rootcmd.RegCommand(cmdPlugins)
+}
+
+// Options 控制 aggo plugins 生成行为。
+type Options struct {
+	Dir     string
+	Out     string
+	Pkg     string
+	Exclude []string
+}
+
+type goListModule struct {
+	Path string `json:"Path"`
+	Dir  string `json:"Dir"`
+	Main bool   `json:"Main"`
+}
+
+// RunPluginsGen 扫描依赖模块中的 ag.plugins 声明并生成目标 Go 文件。
+func RunPluginsGen(opts Options) error {
+	dir := opts.Dir
+	if dir == "" {
+		dir = "."
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("resolve project dir: %w", err)
+	}
+
+	outPath := opts.Out
+	if outPath == "" {
+		outPath = defaultOutputFile
+	}
+	if !filepath.IsAbs(outPath) {
+		outPath = filepath.Join(absDir, outPath)
+	}
+
+	mods, err := listGoModules(absDir)
+	if err != nil {
+		return err
+	}
+
+	imports, err := DiscoverPluginsFromModules(mods, opts.Exclude)
+	if err != nil {
+		return err
+	}
+
+	pkgName := strings.TrimSpace(opts.Pkg)
+	if pkgName == "" {
+		pkgName = detectPackageName(filepath.Dir(outPath))
+	}
+
+	src, err := RenderPluginsFile(pkgName, imports)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return fmt.Errorf("create output directory: %w", err)
+	}
+	if err := os.WriteFile(outPath, src, 0o644); err != nil {
+		return fmt.Errorf("write generated file %s: %w", outPath, err)
+	}
+
+	fmt.Printf("aggo plugins: generated %s (%d plugin(s))\n", outPath, len(imports))
+	for _, imp := range imports {
+		fmt.Printf("  - %s\n", imp)
+	}
+	return nil
+}
+
+func listGoModules(dir string) ([]goListModule, error) {
+	cmd := exec.Command("go", "list", "-m", "-json", "all")
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("go list -m -json all failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+
+	dec := json.NewDecoder(&stdout)
+	var mods []goListModule
+	for {
+		var m goListModule
+		if err := dec.Decode(&m); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, fmt.Errorf("decode go list output: %w", err)
+		}
+		mods = append(mods, m)
+	}
+	return mods, nil
+}
+
+// DiscoverPluginsFromModules 从模块列表中扫描 ag.plugins 文件，解析、去重并排序得到完整 import 路径列表。
+func DiscoverPluginsFromModules(mods []goListModule, exclude []string) ([]string, error) {
+	excludeSet := make(map[string]struct{}, len(exclude))
+	for _, ex := range exclude {
+		if t := strings.TrimSpace(ex); t != "" {
+			excludeSet[t] = struct{}{}
+		}
+	}
+
+	seen := make(map[string]struct{})
+	var result []string
+
+	for _, m := range mods {
+		if m.Dir == "" || m.Path == "" {
+			continue
+		}
+		descPath := filepath.Join(m.Dir, PluginsDescriptorFile)
+		data, err := os.ReadFile(descPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("read %s: %w", descPath, err)
+		}
+		entries := ParsePluginsDescriptor(m.Path, string(data))
+		for _, imp := range entries {
+			if _, excluded := excludeSet[imp]; excluded {
+				continue
+			}
+			if _, ok := seen[imp]; !ok {
+				seen[imp] = struct{}{}
+				result = append(result, imp)
+			}
+		}
+	}
+
+	sort.Strings(result)
+	return result, nil
+}
+
+// ParsePluginsDescriptor 解析 ag.plugins 文本内容，支持 # 注释、空行、"./subpkg" 相对模块路径或完整导入路径。
+func ParsePluginsDescriptor(modulePath, content string) []string {
+	var out []string
+	lines := strings.Split(content, "\n")
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if idx := strings.Index(line, "#"); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		if line == "" {
+			continue
+		}
+		if line == "." {
+			out = append(out, modulePath)
+		} else if strings.HasPrefix(line, "./") {
+			sub := strings.TrimPrefix(line, "./")
+			sub = strings.Trim(sub, "/")
+			if sub == "" {
+				out = append(out, modulePath)
+			} else {
+				out = append(out, modulePath+"/"+sub)
+			}
+		} else {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func detectPackageName(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "main"
+	}
+	fset := token.NewFileSet()
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == defaultOutputFile {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.PackageClauseOnly)
+		if err == nil && f.Name != nil && f.Name.Name != "" {
+			return f.Name.Name
+		}
+	}
+	return "main"
+}
+
+// RenderPluginsFile 生成经过 gofmt 格式化的 zz_plugins_gen.go 源码。
+func RenderPluginsFile(pkgName string, imports []string) ([]byte, error) {
+	if pkgName == "" {
+		pkgName = "main"
+	}
+	var buf bytes.Buffer
+	buf.WriteString("// Code generated by aggo plugins. DO NOT EDIT.\n\n")
+	buf.WriteString("package " + pkgName + "\n\n")
+	if len(imports) > 0 {
+		buf.WriteString("import (\n")
+		for _, imp := range imports {
+			buf.WriteString(fmt.Sprintf("\t_ %q\n", imp))
+		}
+		buf.WriteString(")\n")
+	}
+	formatted, err := format.Source(buf.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("format generated source: %w", err)
+	}
+	return formatted, nil
+}
