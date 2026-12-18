@@ -27,8 +27,9 @@ type (
 
 	// Grpc grpc配置
 	Grpc struct {
-		Enable            bool `value:"${:true}"` // 默认使用grpc
-		MaxConnectionIdle int  `value:"${:0}"`
+		Enable            bool   `value:"${:true}"` // 默认使用grpc
+		MaxConnectionIdle int    `value:"${:0}"`
+		Encoding          string `value:"${:}"` // gRPC压缩编码（如 gzip），为空时不启用
 	}
 )
 

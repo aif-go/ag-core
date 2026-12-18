@@ -25,6 +25,9 @@ type KitexClientConfig struct {
 
 	// 连接配置
 	Conn ConnConfig
+
+	// GRPC配置
+	Grpc GrpcConfig
 }
 
 // ResolverConfig 服务发现配置
@@ -51,10 +54,10 @@ type NacosConfig struct {
 }
 
 // GrpcConfig GRPC配置
-// type GrpcConfig struct {
-// 	Enable            bool `value:"${:false}"`
-// 	MaxConnectionIdle int  `value:"${:0}"`
-// }
+type GrpcConfig struct {
+	// Encoding 默认gRPC压缩编码（如 gzip），为空时不默认启用请求压缩
+	Encoding string `value:"${:}"`
+}
 
 // InitKitexClientConfig 初始化客户端配置
 func InitKitexClientConfig(binder ag_conf.IBinder) *KitexClientConfig {

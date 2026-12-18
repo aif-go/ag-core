@@ -5,10 +5,12 @@ import (
 	"log/slog"
 	"time"
 
+	agencoding "github.com/aif-go/ag-core/contribute/agkitex/encoding"
 	"github.com/cloudwego/kitex/client"
 	"github.com/cloudwego/kitex/pkg/discovery"
 	"github.com/cloudwego/kitex/pkg/endpoint"
 	"github.com/cloudwego/kitex/pkg/loadbalance"
+	kencoding "github.com/cloudwego/kitex/pkg/remote/codec/protobuf/encoding"
 	"github.com/cloudwego/kitex/transport"
 )
 
@@ -85,6 +87,19 @@ func (builder *KitexSuiteBuilder) BuildSuite() (*KitexClientSuite, error) {
 	pmws := append([]PrioritizedClientMiddleware{}, builder.PrioritizedMiddlewares...) // 复制有优先级的中间件
 	for _, mw := range builder.Middleware {
 		pmws = append(pmws, NewSimplePrioritizedClientMiddleware(ClientMiddlewarePriorityNormal, mw)) // 原始中间件转换成普通优先级的中间件，添加到中间件列表
+	}
+
+	// 6. 配置gRPC默认请求压缩编码
+	if config.Grpc.Encoding != "" {
+		if err := agencoding.RegisterEncoding(config.Grpc.Encoding); err != nil {
+			return nil, fmt.Errorf("kitex client grpc encoding error: %w", err)
+		}
+		if normalized := agencoding.NormalizeEncoding(config.Grpc.Encoding); normalized != "" && normalized != kencoding.Identity {
+			pmws = append(pmws, NewSimplePrioritizedClientMiddleware(
+				ClientMiddlewarePriorityHighest,
+				agencoding.NewClientCompressionMiddleware(normalized),
+			))
+		}
 	}
 
 	if len(pmws) > 0 {

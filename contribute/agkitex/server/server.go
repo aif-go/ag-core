@@ -1,13 +1,14 @@
 package server
 
 import (
-	"github.com/aif-go/ag-core/ag/ag_ext/ip"
 	"context"
 	"fmt"
 	"log/slog"
 	"net"
 	"time"
 
+	"github.com/aif-go/ag-core/ag/ag_ext/ip"
+	agencoding "github.com/aif-go/ag-core/contribute/agkitex/encoding"
 	"github.com/cloudwego/kitex/pkg/endpoint"
 	"github.com/cloudwego/kitex/pkg/registry"
 	kregistry "github.com/cloudwego/kitex/pkg/registry"
@@ -189,6 +190,11 @@ func (builder *KitexServerSuiteBuilder) optionsFromConfig() ([]server.Option, er
 
 	// = grpc相关配置 =
 	if kconf.Grpc.Enable {
+		if kconf.Grpc.Encoding != "" {
+			if err := agencoding.RegisterEncoding(kconf.Grpc.Encoding); err != nil {
+				return nil, fmt.Errorf("kitex server grpc encoding error: %w", err)
+			}
+		}
 		gskeep := grpc.ServerKeepalive{}
 		if kconf.Grpc.MaxConnectionIdle > 0 {
 			// 最大空闲连接时间
