@@ -28,8 +28,9 @@ type KitexServerProperties struct {
 }
 
 type Grpc struct {
-    Enable            bool `value:"${:true}"`     // 是否启用 gRPC
-    MaxConnectionIdle int  `value:"${:0}"`        // 最大空闲连接时间
+    Enable            bool   `value:"${:true}"`     // 是否启用 gRPC
+    MaxConnectionIdle int    `value:"${:0}"`        // 最大空闲连接时间
+    Encoding          string `value:"${:}"`         // gRPC 压缩编码（如 gzip），为空时不启用
 }
 ```
 
@@ -44,6 +45,7 @@ kitex:
     grpc:
       enable: true
       maxConnectionIdle: 300
+      encoding: "gzip"
 ```
 
 ### 2. 中间件系统 (`middleware.go`)
@@ -265,14 +267,28 @@ kitex:
     enableIPRange: "192.168.1.100:192.168.1.200,127.1:127.2"
 ```
 
-### 3. gRPC 配置
-完整的 gRPC 服务器配置支持：
+### 3. gRPC 配置与压缩编码
+完整的 gRPC 服务器及压缩编码配置支持（当配置 `encoding: "gzip"` 时自动注册 Kitex gRPC gzip 压缩器，未配置或为空时不启用）：
 ```yaml
 kitex:
   server:
     grpc:
       enable: true
       maxConnectionIdle: 300  # 秒
+      encoding: "gzip"        # 可选：按需注册 gzip 压缩器
+  client:
+    grpc:
+      encoding: "gzip"        # 可选：客户端默认开启 gRPC 请求压缩（单次调用仍可通过 callopt.WithGRPCCompressor 覆盖）
+```
+
+也可单独使用 `contribute/agkitex/encoding` 模块手动注册或通过 Fx 注入：
+```go
+// 方式 1：直接调用注册
+_ = encoding.RegisterEncoding(gzip.Name)
+
+// 方式 2：Fx 独立模块注入（支持显式 Supply 或读取 kitex.grpc.encoding 配置）
+fx.Supply(&encoding.GrpcEncodingType{Encoding: gzip.Name})
+encoding.FxGrpcEncodingModule
 ```
 
 ## 扩展指南
