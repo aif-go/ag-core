@@ -135,20 +135,24 @@ var CryptoStagedModule = ag.StagedModule{
 - `file:/path/to/key`：读取本地密钥文件并自动 `TrimSpace` 去除末尾换行符。
 - `kms://...`：预留扩展位，当前返回明确未装载提示。
 
-### 3.4 自定义阶段 6 日志器
+### 3.4 日志系统与外部日志插件 SPI
 
-通过 `ag.AsBootstrapLogger` 提供真实 `*slog.Logger`，阶段 0～5 期间写入环形缓冲的 `slog` 日志会在阶段 6 自动按顺序 `FlushTo` 该日志器，并同步接管 `slog.Default()`：
+Bootstrap 阶段 6 已内置挂载 `ag_log`（`agslog` / `slogzap` / `async` / `failover` / `fanout`），在解密配置完成后自动按 `app.yml` 中的 `aglog` 配置构造真实日志器，并将阶段 0～5 缓冲日志全部刷入。
+
+外部日志插件推荐使用显式 SPI [`agslog.LogHandlerProvider`](file:///home/antigravity/aif-go/ag-core/ag/ag_log/agslog/spi.go)（显式接收 `agslog.ConfigReader`，无需依赖包级全局 `ag_conf.Binder`）：
 
 ```go
-var LoggerStagedModule = ag.StagedModule{
-	Name: "custom_logger",
+var MyLogPlugin = ag.StagedModule{
+	Name: "my_log_plugin",
 	Bootstrap: []fx.Option{
-		fx.Provide(ag.AsBootstrapLogger(func() *slog.Logger {
-			return myZapLogger
-		})),
+		// 放在 Bootstrap 可在 Stage 6 直接参与建构并接收 Stage 0~5 缓冲日志；
+		// 放在 Main 也会由主容器自动追加热切换至 agslog_top。
+		fx.Provide(ag.AsLogHandlerProvider(NewMyLogHandlerProvider)),
 	},
 }
 ```
+
+若需完全替换阶段 6 日志器，仍可通过 `ag.AsBootstrapLogger` 提供自定义 `*slog.Logger`。
 
 ### 3.5 严格解密模式（`ag.crypto.strict`）
 

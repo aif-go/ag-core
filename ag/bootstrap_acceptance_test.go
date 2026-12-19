@@ -487,3 +487,86 @@ func (n *namedMemHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 func (n *namedMemHandler) WithGroup(name string) slog.Handler {
 	return &namedMemHandler{name: n.name, h: n.h.WithGroup(name)}
 }
+
+type mockLogHandlerProvider struct {
+	name string
+	mem  *memLogHandler
+}
+
+func (p *mockLogHandlerProvider) Name() string { return p.name }
+
+func (p *mockLogHandlerProvider) BuildHandlers(r agslog.ConfigReader) ([]slog.Handler, error) {
+	type sysCfg struct {
+		HandlerName string `value:"${handlerName:}"`
+	}
+	c := &sysCfg{}
+	if err := r.Bind(c, "mocklogspi"); err != nil {
+		return nil, err
+	}
+	hName := p.name
+	if p.name == "spi_boot" && c.HandlerName != "" {
+		hName = c.HandlerName
+	}
+	return []slog.Handler{&namedMemHandler{name: hName, h: p.mem}}, nil
+}
+
+func TestLogHandlerProviderSPI(t *testing.T) {
+	conf := writeTempAppConf(t, `
+aglog:
+  topHandler: [123, spi_main]
+mocklogspi:
+  handlerName: "{cipher}MTIz"
+`)
+	withArgs(t, conf)
+
+	bootMem := &memLogHandler{}
+	mainMem := &memLogHandler{}
+
+	artifacts, err := ag.StartBootstrap(
+		context.Background(),
+		fx.Provide(
+			ag.AsLogHandlerProvider(func() *mockLogHandlerProvider {
+				return &mockLogHandlerProvider{name: "spi_boot", mem: bootMem}
+			}),
+		),
+	)
+	if err != nil {
+		t.Fatalf("StartBootstrap with LogHandlerProvider failed: %v", err)
+	}
+	t.Cleanup(func() { _ = artifacts.Stop(context.Background()) })
+
+	// 1. 验证 Bootstrap Stage 6 的 LogHandlerProvider 收到 Stage 0~5 刷盘日志
+	bootMem.mu.Lock()
+	bootJoined := strings.Join(bootMem.records, "\n")
+	bootMem.mu.Unlock()
+	if !strings.Contains(bootJoined, "bootstrap stage [EnvReady] completed") {
+		t.Fatalf("expected Stage 0~5 logs flushed to Bootstrap LogHandlerProvider, got:\n%s", bootJoined)
+	}
+
+	// 2. 验证 Main 容器中的 LogHandlerProvider 也能收到主容器运行时日志
+	mainApp, err := ag.BuildMainApp(artifacts, []fx.Option{
+		fx.NopLogger,
+		fx.Provide(
+			ag.AsLogHandlerProvider(func() *mockLogHandlerProvider {
+				return &mockLogHandlerProvider{name: "spi_main", mem: mainMem}
+			}),
+		),
+		fx.Invoke(func(logger *slog.Logger) {
+			logger.Info("runtime log via explicit LogHandlerProvider SPI")
+		}),
+	}, nil)
+	if err != nil {
+		t.Fatalf("BuildMainApp with LogHandlerProvider failed: %v", err)
+	}
+	if err := mainApp.Start(context.Background()); err != nil {
+		t.Fatalf("mainApp.Start failed: %v", err)
+	}
+	_ = mainApp.Stop(context.Background())
+
+	mainMem.mu.Lock()
+	mainJoined := strings.Join(mainMem.records, "\n")
+	mainMem.mu.Unlock()
+	if !strings.Contains(mainJoined, "runtime log via explicit LogHandlerProvider SPI") {
+		t.Fatalf("expected runtime log in Main LogHandlerProvider, got:\n%s", mainJoined)
+	}
+}

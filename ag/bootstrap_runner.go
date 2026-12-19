@@ -471,16 +471,29 @@ func BuildMainApp(artifacts *BootstrapArtifacts, mainOpts []fx.Option, condOpts 
 		),
 		fx.Invoke(func(lc fx.Lifecycle, _ *ag_app.App, extraLog struct {
 			fx.In
-			Handlers    []slog.Handler          `group:"agslog.handler"`
-			Handlerss   [][]slog.Handler        `group:"agslog.handlers"`
-			Factorys    []*agslog.HandlerFactory   `group:"agslog.factory"`
+			Handlers    []slog.Handler            `group:"agslog.handler"`
+			Handlerss   [][]slog.Handler          `group:"agslog.handlers"`
+			Factorys    []*agslog.HandlerFactory  `group:"agslog.factory"`
 			Factoryss   [][]*agslog.HandlerFactory `group:"agslog.factorys"`
-			Middlewares []slogmulti.Middleware  `group:"agslog.middleware"`
+			Middlewares []slogmulti.Middleware    `group:"agslog.middleware"`
+			Providers   []agslog.LogHandlerProvider `group:"agslog.providers"`
 		}) error {
-			if artifacts.LogBuilder != nil && (len(extraLog.Handlers) > 0 || len(extraLog.Handlerss) > 0 || len(extraLog.Factorys) > 0 || len(extraLog.Factoryss) > 0 || len(extraLog.Middlewares) > 0) {
+			var providerHandlers []slog.Handler
+			for _, p := range extraLog.Providers {
+				if p == nil {
+					continue
+				}
+				hs, err := p.BuildHandlers(binder)
+				if err != nil {
+					return fmt.Errorf("main agslog provider %q build handlers: %w", p.Name(), err)
+				}
+				providerHandlers = append(providerHandlers, hs...)
+			}
+			if artifacts.LogBuilder != nil && (len(extraLog.Handlers) > 0 || len(extraLog.Handlerss) > 0 || len(extraLog.Factorys) > 0 || len(extraLog.Factoryss) > 0 || len(extraLog.Middlewares) > 0 || len(providerHandlers) > 0) {
 				artifacts.LogBuilder.
 					AddHandlers(extraLog.Handlers).
 					AddHandlerss(extraLog.Handlerss).
+					AddHandlers(providerHandlers).
 					AddHandlerFactorys(extraLog.Factorys).
 					AddHandlerFactoryss(extraLog.Factoryss).
 					AddMiddlewares(extraLog.Middlewares...)

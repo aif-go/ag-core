@@ -7,6 +7,7 @@ import (
 
 	"github.com/aif-go/ag-core/ag/ag_conf"
 	"github.com/aif-go/ag-core/ag/ag_crypto"
+	"github.com/aif-go/ag-core/ag/ag_log/agslog"
 	"go.uber.org/fx"
 )
 
@@ -92,6 +93,11 @@ func AsBootstrapLogger(loggerProvider any) any {
 		loggerProvider,
 		fx.ResultTags(`name:"ag_bootstrap_logger"`),
 	)
+}
+
+// AsLogHandlerProvider 将日志处理器扩展 SPI 实现包装为 fx group:"agslog.providers" 提供者。
+func AsLogHandlerProvider(provider any) any {
+	return agslog.AsLogHandlerProvider(provider)
 }
 
 // Run 使用双容器七阶段模型启动应用并阻塞至收到退出信号；启动或停机失败时记录致命日志并退出进程。

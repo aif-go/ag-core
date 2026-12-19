@@ -1,8 +1,10 @@
 package agslog
 
 import (
+	"fmt"
 	"log/slog"
 
+	"github.com/aif-go/ag-core/ag/ag_conf"
 	slogmulti "github.com/samber/slog-multi"
 	"go.uber.org/fx"
 )
@@ -19,6 +21,9 @@ type FxInAgSlogBuilderParams struct {
 	Factoryss [][]*HandlerFactory `group:"agslog.factorys",optional:"true"`
 
 	Middlewares []slogmulti.Middleware `group:"agslog.middleware",optional:"true"`
+
+	Providers []LogHandlerProvider `group:"agslog.providers",optional:"true"`
+	Binder    ag_conf.IBinder      `optional:"true"`
 }
 
 // FxAgSlogBuilderProvide 提供 agslog Builder 及其相关配置/中间件，不包含 FxBuildTopLog。
@@ -66,6 +71,17 @@ func FxBuildAgSlogBuilder(params FxInAgSlogBuilderParams) (*Builder, error) {
 
 	// builder.AddHandlerDefs(params.HandlerDefs...)
 	builder.AddMiddlewares(params.Middlewares...)
+
+	for _, p := range params.Providers {
+		if p == nil {
+			continue
+		}
+		hs, err := p.BuildHandlers(params.Binder)
+		if err != nil {
+			return nil, fmt.Errorf("agslog provider %q build handlers: %w", p.Name(), err)
+		}
+		builder.AddHandlers(hs)
+	}
 
 	return builder, nil
 }
