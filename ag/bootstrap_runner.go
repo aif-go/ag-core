@@ -433,6 +433,10 @@ func BuildMainApp(artifacts *BootstrapArtifacts, mainOpts []fx.Option, condOpts 
 	})
 	binder := ag_conf.NewConfigurationPropertiesBinderWithWatcher(artifacts.rawEnv, wm)
 
+	// 过渡兼容：为仍直接读取包级全局 ag_conf.Binder / ag_conf.WatcherM 的存量插件（如 agslog_logserver@v0.0.2）赋值
+	ag_conf.WatcherM = wm
+	ag_conf.Binder = binder
+
 	coreMainOpts := []fx.Option{
 		ag_service.FxAgServiceMode,
 		fx.Supply(
