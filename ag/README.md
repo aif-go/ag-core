@@ -102,7 +102,7 @@ ag.Run(
 )
 ```
 
-内置 `contribute/*` 模块（通过 `aggo plugins` 生成 `zz_plugins_gen.go`，默认自动忽略 `// indirect` 传递依赖）均遵循 `@Conditional` 按需激活规则，业务无需手写 `With*` 或内部 `FxModule`：
+内置 `contribute/*` 模块（通过 `aggo plugins` 预扫描全量依赖生成 `ag_plugins_gen.go`，并支持 `aggo plugins add <plugin>` / `aggo plugins remove <plugin>` 持久化增删插件）均遵循 `@Conditional` 按需激活规则，业务无需手写 `With*` 或内部 `FxModule`：
 - `agnacos/auto`：Bootstrap 按需拉取配置；主容器分别按 `nacos.config.enable` + `nacos.config.serveraddr` 激活 `IConfigClient`（不要求 `dataids` 非空），按 `nacos.naming.enable` + `nacos.naming.serveraddr` 激活 `INamingClient`。
 - `aghertz/auto`：Client 按需惰性实例化；Server 仅在 `hertz.server.enable != false` 且存在注册路由（或显式设置 `hertz.server.enable: true` / `pprof: true`）时创建并监听端口。
 - `agkitex/auto`：同时覆盖 Server 与 Client；Client（`*KitexClientSuite`）惰性实例化，Server 仅在 `kitex.server.enable != false` 且存在注册的 Kitex 服务时启动。
