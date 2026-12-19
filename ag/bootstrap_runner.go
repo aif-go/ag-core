@@ -20,6 +20,7 @@ import (
 	"github.com/aif-go/ag-core/ag/ag_server"
 	"github.com/aif-go/ag-core/ag/ag_service"
 	"github.com/aif-go/ag-core/internal/bootstrap"
+	slogmulti "github.com/samber/slog-multi"
 	"go.uber.org/fx"
 )
 
@@ -66,6 +67,7 @@ type providerEntry struct {
 type BootstrapArtifacts struct {
 	ReadOnlyEnv   IReadOnlyEnvironment
 	Logger        *slog.Logger
+	LogBuilder    *agslog.Builder
 	Registry      *ag_crypto.EncryptorRegistry
 	RingBuffer    *ag_log.RingBufferHandler
 	StrictCrypto  bool
@@ -185,6 +187,7 @@ func StartBootstrap(ctx context.Context, extraBootOpts ...fx.Option) (*Bootstrap
 	baseBootOpts := []fx.Option{
 		fx.NopLogger,
 		fx.Supply(ring),
+		ag_log.FxAgLogBuilderProvide,
 		fx.Provide(
 			// Stage 1: EnvReady + BootstrapBinder
 			func() (*ag_conf.StandardEnvironment, ag_conf.IConfigurableEnvironment, BootstrapBinder, bootstrap.EnvReady, error) {
@@ -333,14 +336,29 @@ func StartBootstrap(ctx context.Context, extraBootOpts ...fx.Option) (*Bootstrap
 				return entries, bootstrap.RemoteConfLoaded{}, bootstrap.SecretsReady{}, nil
 			},
 
-			// Stage 6: LoggerReady (若外部未提供自定义 ag_bootstrap_logger，则构造默认 text logger)
-			func(_ bootstrap.SecretsReady, ring *ag_log.RingBufferHandler, in struct {
+			// 受 SecretsReady 门控的只读 IBinder：仅供阶段 6 ag_log 及其子模块绑定已解密配置（Stage 1~5 不可见）
+			func(_ bootstrap.SecretsReady, env *ag_conf.StandardEnvironment) ag_conf.IBinder {
+				return ag_conf.NewConfigurationPropertiesBinderWithWatcher(env, nil)
+			},
+
+			// Stage 6: LoggerReady（优先使用 ag_bootstrap_logger；否则使用 ag_log Builder 按已解密配置构造真实日志器）
+			func(_ bootstrap.SecretsReady, ring *ag_log.RingBufferHandler, builder *agslog.Builder, in struct {
 				fx.In
 				CustomLogger *slog.Logger `name:"ag_bootstrap_logger" optional:"true"`
 			}) (*slog.Logger, bootstrap.LoggerReady, error) {
-				logger := in.CustomLogger
-				if logger == nil {
-					logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+				var logger *slog.Logger
+				if in.CustomLogger != nil {
+					logger = in.CustomLogger
+				} else {
+					// 防止未配置 aglog.topHandler 时 Builder 回退到 slog.Default() 而误包 RingBufferHandler 形成递归
+					fallbackHandler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
+					slog.SetDefault(slog.New(fallbackHandler))
+
+					built, err := builder.Rebuild()
+					if err != nil {
+						return nil, bootstrap.LoggerReady{}, fmt.Errorf("bootstrap stage [LoggerReady] build ag_log failed: %w", err)
+					}
+					logger = built
 				}
 				agslog.SetDefaultTop(logger)
 				if _, err := ring.FlushTo(ctx, logger.Handler()); err != nil {
@@ -355,6 +373,7 @@ func StartBootstrap(ctx context.Context, extraBootOpts ...fx.Option) (*Bootstrap
 				_ bootstrap.LoggerReady,
 				env *ag_conf.StandardEnvironment,
 				logger *slog.Logger,
+				builder *agslog.Builder,
 				reg *ag_crypto.EncryptorRegistry,
 				cc *cryptoConfig,
 				ring *ag_log.RingBufferHandler,
@@ -363,6 +382,7 @@ func StartBootstrap(ctx context.Context, extraBootOpts ...fx.Option) (*Bootstrap
 				return &BootstrapArtifacts{
 					ReadOnlyEnv:  &readOnlyEnvironment{env: env},
 					Logger:       logger,
+					LogBuilder:   builder,
 					Registry:     reg,
 					RingBuffer:   ring,
 					StrictCrypto: cc.Strict,
@@ -445,7 +465,28 @@ func BuildMainApp(artifacts *BootstrapArtifacts, mainOpts []fx.Option, condOpts 
 				return app
 			},
 		),
-		fx.Invoke(func(lc fx.Lifecycle, _ *ag_app.App) {
+		fx.Invoke(func(lc fx.Lifecycle, _ *ag_app.App, extraLog struct {
+			fx.In
+			Handlers    []slog.Handler          `group:"agslog.handler"`
+			Handlerss   [][]slog.Handler        `group:"agslog.handlers"`
+			Factorys    []*agslog.HandlerFactory   `group:"agslog.factory"`
+			Factoryss   [][]*agslog.HandlerFactory `group:"agslog.factorys"`
+			Middlewares []slogmulti.Middleware  `group:"agslog.middleware"`
+		}) error {
+			if artifacts.LogBuilder != nil && (len(extraLog.Handlers) > 0 || len(extraLog.Handlerss) > 0 || len(extraLog.Factorys) > 0 || len(extraLog.Factoryss) > 0 || len(extraLog.Middlewares) > 0) {
+				artifacts.LogBuilder.
+					AddHandlers(extraLog.Handlers).
+					AddHandlerss(extraLog.Handlerss).
+					AddHandlerFactorys(extraLog.Factorys).
+					AddHandlerFactoryss(extraLog.Factoryss).
+					AddMiddlewares(extraLog.Middlewares...)
+				rebuilt, err := artifacts.LogBuilder.Rebuild()
+				if err != nil {
+					return fmt.Errorf("rebuild main ag_log with extra handlers: %w", err)
+				}
+				agslog.SetDefaultTop(rebuilt)
+			}
+
 			for _, entry := range artifacts.providerRefs {
 				e := entry
 				lc.Append(fx.Hook{
@@ -458,6 +499,7 @@ func BuildMainApp(artifacts *BootstrapArtifacts, mainOpts []fx.Option, condOpts 
 					},
 				})
 			}
+			return nil
 		}),
 	}
 

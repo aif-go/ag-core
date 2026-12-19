@@ -21,10 +21,10 @@ type FxInAgSlogBuilderParams struct {
 	Middlewares []slogmulti.Middleware `group:"agslog.middleware",optional:"true"`
 }
 
-var FxAgSlogProvide = fx.Provide(
+// FxAgSlogBuilderProvide 提供 agslog Builder 及其相关配置/中间件，不包含 FxBuildTopLog。
+var FxAgSlogBuilderProvide = fx.Provide(
 	BindAgSlogProperties,
 	FxBuildAgSlogBuilder,
-	FxBuildTopLog,
 
 	NewLevelMwConfig,
 	NewLevelMwConfigHelper,
@@ -32,6 +32,11 @@ var FxAgSlogProvide = fx.Provide(
 		NewLevelMiddleware,
 		fx.ResultTags(`group:"agslog.middleware"`),
 	),
+)
+
+var FxAgSlogProvide = fx.Options(
+	FxAgSlogBuilderProvide,
+	fx.Provide(FxBuildTopLog),
 )
 
 // var FxAgSlogMode = fx.Module("ag_log.agslog",

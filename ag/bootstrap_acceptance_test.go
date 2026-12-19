@@ -16,6 +16,7 @@ import (
 	"github.com/aif-go/ag-core/ag"
 	"github.com/aif-go/ag-core/ag/ag_conf"
 	"github.com/aif-go/ag-core/ag/ag_crypto"
+	"github.com/aif-go/ag-core/ag/ag_log/agslog"
 	"go.uber.org/fx"
 )
 
@@ -167,6 +168,9 @@ encryptor:
 				ag.AsBootstrapLogger(func() *slog.Logger { return customLogger }),
 			),
 		}
+
+		prevTop := agslog.TopLogger()
+		t.Cleanup(func() { agslog.SetDefaultTop(prevTop) })
 
 		artifacts, err := ag.StartBootstrap(context.Background(), bootOpts...)
 		if err != nil {
@@ -382,4 +386,104 @@ func TestRegisterModuleAndRunWithContext(t *testing.T) {
 	if !invoked.Load() {
 		t.Fatalf("expected registered module to be invoked by zero-arg RunWithContext")
 	}
+}
+
+type memLogHandler struct {
+	mu      sync.Mutex
+	records []string
+}
+
+func (m *memLogHandler) Enabled(_ context.Context, _ slog.Level) bool { return true }
+func (m *memLogHandler) Handle(_ context.Context, r slog.Record) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.records = append(m.records, r.Message)
+	return nil
+}
+func (m *memLogHandler) WithAttrs(_ []slog.Attr) slog.Handler { return m }
+func (m *memLogHandler) WithGroup(_ string) slog.Handler      { return m }
+
+func TestAgLogZapAndMainExtraHandlers(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "app.log")
+	conf := writeTempAppConf(t, fmt.Sprintf(`
+aglog:
+  topHandler: [zap1, extra_mem]
+  zap:
+    logs:
+      zap1:
+        log_level: info
+        encoding: json
+        log_file_name: %q
+        stdout: false
+`, logFile))
+	withArgs(t, conf)
+
+	// 确保即使前面测试替换过 topLogger，本测试从干净的可替换 topLogger 起步
+	// （模拟真实进程首次启动）
+	memH := &memLogHandler{}
+
+	artifacts, err := ag.StartBootstrap(context.Background())
+	if err != nil {
+		t.Fatalf("StartBootstrap with aglog zap failed: %v", err)
+	}
+	t.Cleanup(func() { _ = artifacts.Stop(context.Background()) })
+
+	// 验证 Stage 0~5 缓冲日志已刷入 zap1 文件（JSON 格式，而非 TextHandler）
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("expected zap log file %s to exist: %v", logFile, err)
+	}
+	if !strings.Contains(string(data), "bootstrap stage [EnvReady] completed") {
+		t.Fatalf("expected flushed bootstrap logs in zap file, got:\n%s", string(data))
+	}
+
+	// 验证 Main 容器中提供 group:"agslog.handlers"（如 agsloglogserverv1.FxAgLogServerV1Provide）不会冲突且能生效
+	mainApp, err := ag.BuildMainApp(artifacts, []fx.Option{
+		fx.NopLogger,
+		fx.Provide(
+			fx.Annotate(
+				func() []slog.Handler {
+					return []slog.Handler{
+						&namedMemHandler{name: "extra_mem", h: memH},
+					}
+				},
+				fx.ResultTags(`group:"agslog.handlers"`),
+			),
+		),
+		fx.Invoke(func(logger *slog.Logger) {
+			logger.Info("main runtime log via zap and extra_mem")
+		}),
+	}, nil)
+	if err != nil {
+		t.Fatalf("BuildMainApp with extra agslog.handlers failed: %v", err)
+	}
+	if err := mainApp.Start(context.Background()); err != nil {
+		t.Fatalf("mainApp.Start failed: %v", err)
+	}
+	_ = mainApp.Stop(context.Background())
+
+	memH.mu.Lock()
+	joined := strings.Join(memH.records, "\n")
+	memH.mu.Unlock()
+	if !strings.Contains(joined, "main runtime log via zap and extra_mem") {
+		t.Fatalf("expected main runtime log to reach Main-container extra_mem handler, got:\n%s", joined)
+	}
+}
+
+type namedMemHandler struct {
+	name string
+	h    slog.Handler
+}
+
+func (n *namedMemHandler) Name() string                                 { return n.name }
+func (n *namedMemHandler) Original() slog.Handler                       { return n.h }
+func (n *namedMemHandler) Enabled(ctx context.Context, l slog.Level) bool { return n.h.Enabled(ctx, l) }
+func (n *namedMemHandler) Handle(ctx context.Context, r slog.Record) error {
+	return n.h.Handle(ctx, r)
+}
+func (n *namedMemHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &namedMemHandler{name: n.name, h: n.h.WithAttrs(attrs)}
+}
+func (n *namedMemHandler) WithGroup(name string) slog.Handler {
+	return &namedMemHandler{name: n.name, h: n.h.WithGroup(name)}
 }
