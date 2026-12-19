@@ -43,8 +43,8 @@ func NewRegisty(param *Param, props *Properties) registry.Registry {
 		cluster = DefaultCluster
 	}
 
-	slog.Info("create kitex nacos registry", "group", group, "cluster", cluster)
 	if param.NamingClient != nil {
+		slog.Info("create kitex nacos registry", "group", group, "cluster", cluster)
 		return nacosreg.NewNacosRegistry(
 			param.NamingClient,
 			nacosreg.WithGroup(group),

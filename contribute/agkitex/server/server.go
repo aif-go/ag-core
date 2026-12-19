@@ -21,7 +21,8 @@ type (
 
 	// KitexServerSuite 服务器配置套件
 	KitexServerSuite struct {
-		opts []server.Option
+		opts     []server.Option
+		disabled bool
 	}
 
 	// KitexServerSuiteBuilder 服务器套件构建器
@@ -34,6 +35,9 @@ type (
 
 		// 服务注册器
 		Registry registry.Registry
+
+		// 已注册的业务 Kitex 服务列表
+		Registries []*AgKitexServiceRegistry
 
 		// 中间件(原始)
 		Middlewares []endpoint.Middleware
@@ -48,16 +52,31 @@ type (
 	}
 )
 
+// ShouldStart 判断当前容器是否应创建并启动 Kitex RPC Server（类比 @ConditionalOnBean(AgKitexServiceRegistry) + @ConditionalOnProperty）。
+func (builder *KitexServerSuiteBuilder) ShouldStart() bool {
+	if builder == nil {
+		return false
+	}
+	if builder.Properties != nil && !builder.Properties.Enable {
+		return false
+	}
+	return len(builder.Registries) > 0
+}
+
 // NewAgKitexServer 包装kitex服务器为agkitex服务器，提供ag_app服务启动入口
 func NewAgKitexServer(kitexServer server.Server) *AgKitexServer {
-	// func NewAgKitexServer(kitexServer server.Server) ag_server.Server {
-
+	if kitexServer == nil {
+		return nil
+	}
 	return &AgKitexServer{
 		KitexServer: kitexServer,
 	}
 }
 
 func (s *AgKitexServer) Start(ctx context.Context) error {
+	if s == nil || s.KitexServer == nil {
+		return nil
+	}
 	sinfos := s.KitexServer.GetServiceInfos()
 	// 格式化打印服务信息
 	for sname, sinfo := range sinfos {
@@ -77,6 +96,9 @@ func (s *AgKitexServer) Start(ctx context.Context) error {
 }
 
 func (s *AgKitexServer) Stop(ctx context.Context) error {
+	if s == nil || s.KitexServer == nil {
+		return nil
+	}
 	slog.Info("Kitex Server Stoping...")
 	err := s.KitexServer.Stop()
 	if err != nil {
@@ -90,6 +112,10 @@ func (s *AgKitexServer) Stop(ctx context.Context) error {
 
 // NewKitexServerWithSuite 创建kitex服务器，使用指定的服务器套件
 func NewKitexServerWithSuite(suite *KitexServerSuite) (server.Server, error) {
+	if suite == nil || suite.disabled {
+		slog.Debug("skip starting kitex server: no kitex service registered")
+		return nil, nil
+	}
 	svr := server.NewServer(server.WithSuite(suite))
 	return svr, nil
 }
@@ -101,6 +127,9 @@ func (s *KitexServerSuite) Options() []server.Option {
 
 // BuildSuite 构建服务器套件
 func (builder *KitexServerSuiteBuilder) BuildServerSuite() (*KitexServerSuite, error) {
+	if !builder.ShouldStart() {
+		return &KitexServerSuite{disabled: true}, nil
+	}
 	opts := make([]server.Option, 0)
 
 	// 1. 添加自定义选项

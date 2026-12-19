@@ -118,3 +118,37 @@ func TestRunPluginsAddWithLocalModule(t *testing.T) {
 		t.Fatalf("expected example.com/mockplugin retained in go.mod after tidy, got:\n%s", string(modBytes))
 	}
 }
+
+func TestDiscoverSkipsIndirectModulesByDefault(t *testing.T) {
+	directDir := t.TempDir()
+	indirectDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(directDir, PluginsDescriptorFile), []byte("./auto\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(indirectDir, PluginsDescriptorFile), []byte("./auto\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mods := []goListModule{
+		{Path: "github.com/aif-go/ag-core/contribute/agkitex", Dir: directDir, Indirect: false},
+		{Path: "github.com/aif-go/ag-core/contribute/aghertz", Dir: indirectDir, Indirect: true},
+	}
+
+	// 默认跳过 Indirect 模块
+	got, err := DiscoverPluginsFromModules(mods, nil)
+	if err != nil {
+		t.Fatalf("DiscoverPluginsFromModules failed: %v", err)
+	}
+	if len(got) != 1 || got[0] != "github.com/aif-go/ag-core/contribute/agkitex/auto" {
+		t.Fatalf("expected only direct agkitex/auto, got %v", got)
+	}
+
+	// 开启 IncludeIndirect 时包含间接依赖
+	gotAll, err := discoverPluginsFromModules(mods, Options{IncludeIndirect: true})
+	if err != nil {
+		t.Fatalf("discoverPluginsFromModules(IncludeIndirect) failed: %v", err)
+	}
+	if len(gotAll) != 2 {
+		t.Fatalf("expected 2 plugins when IncludeIndirect=true, got %v", gotAll)
+	}
+}

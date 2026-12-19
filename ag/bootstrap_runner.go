@@ -140,25 +140,62 @@ func RunWithContext(ctx context.Context, modules ...any) error {
 }
 
 func splitModules(modules ...any) (bootOpts []fx.Option, mainOpts []fx.Option, condOpts []ConditionalOpt, err error) {
-	for _, m := range modules {
+	// 对具有非空 Name 的 StagedModule，后传入的同名模块（例如 ag.Run 显式传入）覆盖先注册的（例如 init 自动注册）
+	stagedLastIdx := make(map[string]int)
+	for i, m := range modules {
+		switch v := m.(type) {
+		case StagedModule:
+			if v.Name != "" {
+				stagedLastIdx[v.Name] = i
+			}
+		case *StagedModule:
+			if v != nil && v.Name != "" {
+				stagedLastIdx[v.Name] = i
+			}
+		}
+	}
+
+	var rawCondOpts []ConditionalOpt
+	for i, m := range modules {
 		switch v := m.(type) {
 		case nil:
 			continue
 		case StagedModule:
+			if v.Name != "" && stagedLastIdx[v.Name] != i {
+				continue
+			}
 			bootOpts = append(bootOpts, v.Bootstrap...)
 			mainOpts = append(mainOpts, v.Main...)
+			rawCondOpts = append(rawCondOpts, v.MainConditional...)
 		case *StagedModule:
 			if v != nil {
+				if v.Name != "" && stagedLastIdx[v.Name] != i {
+					continue
+				}
 				bootOpts = append(bootOpts, v.Bootstrap...)
 				mainOpts = append(mainOpts, v.Main...)
+				rawCondOpts = append(rawCondOpts, v.MainConditional...)
 			}
 		case fx.Option:
 			mainOpts = append(mainOpts, v)
 		case ConditionalOpt:
-			condOpts = append(condOpts, v)
+			rawCondOpts = append(rawCondOpts, v)
 		default:
 			return nil, nil, nil, fmt.Errorf("ag.Run: unsupported module type %T", m)
 		}
+	}
+
+	condLastIdx := make(map[string]int)
+	for i, co := range rawCondOpts {
+		if co.Name != "" {
+			condLastIdx[co.Name] = i
+		}
+	}
+	for i, co := range rawCondOpts {
+		if co.Name != "" && condLastIdx[co.Name] != i {
+			continue
+		}
+		condOpts = append(condOpts, co)
 	}
 	return bootOpts, mainOpts, condOpts, nil
 }
@@ -416,14 +453,28 @@ func BuildMainApp(artifacts *BootstrapArtifacts, mainOpts []fx.Option, condOpts 
 		return nil, fmt.Errorf("bootstrap artifacts is nil")
 	}
 
+	var enabledNames []string
 	var skipped []string
 	var enabledCondOpts []fx.Option
 	for _, co := range condOpts {
 		if co.Predicate == nil || co.Predicate(artifacts.ReadOnlyEnv) {
-			enabledCondOpts = append(enabledCondOpts, co.Option)
+			if co.Option != nil {
+				enabledCondOpts = append(enabledCondOpts, co.Option)
+			}
+			if co.Name != "" {
+				enabledNames = append(enabledNames, co.Name)
+			}
 		} else {
-			skipped = append(skipped, co.Name)
+			if co.Name != "" {
+				skipped = append(skipped, co.Name)
+			}
 		}
+	}
+	if artifacts.Logger != nil && (len(enabledNames) > 0 || len(skipped) > 0) {
+		artifacts.Logger.Info("conditional auto-configuration evaluated",
+			slog.Any("enabled", enabledNames),
+			slog.Any("skipped", skipped),
+		)
 	}
 
 	wm := ag_conf.NewWatcherManagerInstance(artifacts.rawEnv)
@@ -458,8 +509,14 @@ func BuildMainApp(artifacts *BootstrapArtifacts, mainOpts []fx.Option, condOpts 
 				fx.In
 				Servers []ag_server.Server `group:"ag_servers"`
 			}, lc fx.Lifecycle) *ag_app.App {
+				activeServers := make([]ag_server.Server, 0, len(in.Servers))
+				for _, srv := range in.Servers {
+					if srv != nil {
+						activeServers = append(activeServers, srv)
+					}
+				}
 				app := &ag_app.App{
-					Servers: in.Servers,
+					Servers: activeServers,
 					Logger:  artifacts.Logger,
 				}
 				lc.Append(fx.Hook{

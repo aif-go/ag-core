@@ -16,6 +16,7 @@ const (
 type (
 	// KitexServerProperties Kitex服务器配置属性
 	KitexServerProperties struct {
+		Enable        bool   `value:"${:true}"`
 		Host          string `value:"${:}"`
 		Port          int    `value:"${:7000}"`
 		AdaptivePort  bool   `value:"${:false}"`

@@ -11,8 +11,12 @@ import (
 	"github.com/cloudwego/hertz/pkg/common/config"
 )
 
-// NewHertzServerWithSuite creates a new Hertz server.
-func NewHertzServerWithSuite(suite ConfigSuite) *server.Hertz {
+// NewHertzServerWithSuite creates a new Hertz server when enabled and routes (or explicit enable/pprof) exist.
+func NewHertzServerWithSuite(param *HertzServerConfigParam, suite ConfigSuite) *server.Hertz {
+	if param != nil && !param.ShouldStart() {
+		slog.Debug("skip starting hertz server: no routes registered")
+		return nil
+	}
 	return NewHertzServer(WithConfigSuite(suite))
 }
 
@@ -26,10 +30,26 @@ func NewHertzServer(opts ...config.Option) *server.Hertz {
 type HertzServerConfigParam struct {
 	HertzServerProperties *HertzServerProperties
 	Register              registry.Registry `optional:"true"`
+	Routes                []*Route
+	ExplicitEnable        bool
+}
+
+// ShouldStart 判断当前容器是否应当创建并启动 Hertz HTTP Server（类比 @ConditionalOnBean(Route) + @ConditionalOnProperty）。
+func (p *HertzServerConfigParam) ShouldStart() bool {
+	if p == nil || p.HertzServerProperties == nil {
+		return false
+	}
+	if !p.HertzServerProperties.Enable {
+		return false
+	}
+	return len(p.Routes) > 0 || p.HertzServerProperties.Pprof || p.ExplicitEnable
 }
 
 // BuildHertzServerConfigOption 根据配置构建 Hertz 服务器配置选项。
 func BuildHertzServerConfigOption(param *HertzServerConfigParam) (*config.Option, error) {
+	if param != nil && !param.ShouldStart() {
+		return nil, nil
+	}
 
 	props := param.HertzServerProperties
 	opts := &SimpleSuite{}

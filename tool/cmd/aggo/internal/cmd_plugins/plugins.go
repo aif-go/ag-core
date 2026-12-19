@@ -25,23 +25,26 @@ const (
 )
 
 var (
-	flagDir     string
-	flagOut     string
-	flagPkg     string
-	flagExclude []string
+	flagDir             string
+	flagOut             string
+	flagPkg             string
+	flagExclude         []string
+	flagIncludeIndirect bool
 )
 
 var cmdPlugins = &cobra.Command{
 	Use:   "plugins",
-	Short: "Scan ag.plugins descriptors across dependencies and generate zz_plugins_gen.go",
-	Long: `Scan ag.plugins descriptor files in Go module dependencies (via go list -m -json all)
-and generate a blank-import file (zz_plugins_gen.go) for zero-code plugin wiring with ag.Run().`,
+	Short: "Scan ag.plugins descriptors across direct dependencies and generate zz_plugins_gen.go",
+	Long: `Scan ag.plugins descriptor files in direct Go module dependencies (via go list -m -json all)
+and generate a blank-import file (zz_plugins_gen.go) for zero-code plugin wiring with ag.Run().
+Indirect transitive dependencies are skipped by default unless --include-indirect is set.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return RunPluginsGen(Options{
-			Dir:     flagDir,
-			Out:     flagOut,
-			Pkg:     flagPkg,
-			Exclude: flagExclude,
+			Dir:             flagDir,
+			Out:             flagOut,
+			Pkg:             flagPkg,
+			Exclude:         flagExclude,
+			IncludeIndirect: flagIncludeIndirect,
 		})
 	},
 }
@@ -54,10 +57,11 @@ and run "go mod tidy" so newly added SPI plugins are never pruned by go mod tidy
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return RunPluginsAdd(args, Options{
-			Dir:     flagDir,
-			Out:     flagOut,
-			Pkg:     flagPkg,
-			Exclude: flagExclude,
+			Dir:             flagDir,
+			Out:             flagOut,
+			Pkg:             flagPkg,
+			Exclude:         flagExclude,
+			IncludeIndirect: flagIncludeIndirect,
 		})
 	},
 }
@@ -67,16 +71,19 @@ func init() {
 	cmdPlugins.PersistentFlags().StringVarP(&flagOut, "out", "o", defaultOutputFile, "output generated Go file path (relative to --dir if not absolute)")
 	cmdPlugins.PersistentFlags().StringVarP(&flagPkg, "pkg", "p", "", "target package name (auto-detected if empty)")
 	cmdPlugins.PersistentFlags().StringSliceVar(&flagExclude, "exclude", nil, "plugin import paths to exclude")
+	cmdPlugins.PersistentFlags().BoolVar(&flagIncludeIndirect, "include-indirect", false, "also scan indirect (transitive) Go module dependencies")
 	cmdPlugins.AddCommand(cmdPluginsAdd)
 	rootcmd.RegCommand(cmdPlugins)
 }
 
 // Options 控制 aggo plugins 生成行为。
 type Options struct {
-	Dir     string
-	Out     string
-	Pkg     string
-	Exclude []string
+	Dir             string
+	Out             string
+	Pkg             string
+	Exclude         []string
+	IncludeIndirect bool
+	ForceInclude    []string
 }
 
 // RunPluginsAdd 原子执行：go get <modules...> -> RunPluginsGen -> go mod tidy，
@@ -98,6 +105,19 @@ func RunPluginsAdd(modules []string, opts Options) error {
 	if err := runGoCommand(absDir, getArgs...); err != nil {
 		return err
 	}
+
+	// go get 刚拉取且尚未被代码 import 的模块在 go.mod 中会暂时标记为 // indirect，
+	// 将本次显式添加的模块加入 ForceInclude，生成 zz_plugins_gen.go 后再 tidy 即转为直接依赖。
+	for _, m := range modules {
+		modPath := strings.TrimSpace(m)
+		if idx := strings.IndexByte(modPath, '@'); idx >= 0 {
+			modPath = modPath[:idx]
+		}
+		if modPath != "" {
+			opts.ForceInclude = append(opts.ForceInclude, modPath)
+		}
+	}
+
 	if err := RunPluginsGen(opts); err != nil {
 		return err
 	}
@@ -117,9 +137,10 @@ func runGoCommand(dir string, args ...string) error {
 }
 
 type goListModule struct {
-	Path string `json:"Path"`
-	Dir  string `json:"Dir"`
-	Main bool   `json:"Main"`
+	Path     string `json:"Path"`
+	Dir      string `json:"Dir"`
+	Main     bool   `json:"Main"`
+	Indirect bool   `json:"Indirect"`
 }
 
 // RunPluginsGen 扫描依赖模块中的 ag.plugins 声明并生成目标 Go 文件。
@@ -146,7 +167,7 @@ func RunPluginsGen(opts Options) error {
 		return err
 	}
 
-	imports, err := DiscoverPluginsFromModules(mods, opts.Exclude)
+	imports, err := discoverPluginsFromModules(mods, opts)
 	if err != nil {
 		return err
 	}
@@ -200,10 +221,27 @@ func listGoModules(dir string) ([]goListModule, error) {
 	return mods, nil
 }
 
-// DiscoverPluginsFromModules 从模块列表中扫描 ag.plugins 文件，解析、去重并排序得到完整 import 路径列表。
+// DiscoverPluginsFromModules 从直接依赖模块列表中扫描 ag.plugins 文件，解析、去重并排序得到完整 import 路径列表。
 func DiscoverPluginsFromModules(mods []goListModule, exclude []string) ([]string, error) {
-	excludeSet := make(map[string]struct{}, len(exclude))
-	for _, ex := range exclude {
+	return discoverPluginsFromModules(mods, Options{Exclude: exclude})
+}
+
+func isForceIncludedModule(modPath string, forceInclude []string) bool {
+	for _, f := range forceInclude {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if f == modPath || strings.HasPrefix(f, modPath+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func discoverPluginsFromModules(mods []goListModule, opts Options) ([]string, error) {
+	excludeSet := make(map[string]struct{}, len(opts.Exclude))
+	for _, ex := range opts.Exclude {
 		if t := strings.TrimSpace(ex); t != "" {
 			excludeSet[t] = struct{}{}
 		}
@@ -214,6 +252,9 @@ func DiscoverPluginsFromModules(mods []goListModule, exclude []string) ([]string
 
 	for _, m := range mods {
 		if m.Dir == "" || m.Path == "" {
+			continue
+		}
+		if m.Indirect && !m.Main && !opts.IncludeIndirect && !isForceIncludedModule(m.Path, opts.ForceInclude) {
 			continue
 		}
 		descPath := filepath.Join(m.Dir, PluginsDescriptorFile)

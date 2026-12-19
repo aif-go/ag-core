@@ -11,7 +11,7 @@ var FxAgDbModule = fx.Module(
 	"fx_agdb_module",
 	fx.Provide(
 		ag_service.NewFxAgGlobalMiddleware(
-			NewTransactionMiddlewareProvider,
+			FxNewTransactionMiddlewareProvider,
 		),
 		ag_service.NewFxAgCallInfoOpt(
 			func() ag_service.CallInfoOpt {

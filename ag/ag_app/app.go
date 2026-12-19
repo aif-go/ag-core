@@ -123,6 +123,9 @@ func (a *App) Start(ctx context.Context) error {
 	a.ctx = cctx
 
 	for _, srv := range a.Servers {
+		if srv == nil {
+			continue
+		}
 		srv := srv // capture range variable
 		go func() {
 			err := srv.Start(a.ctx)
@@ -147,6 +150,9 @@ func (a *App) Stop(ctx context.Context) error {
 	var rerr error
 	// Gracefully stop the servers
 	for _, srv := range a.Servers {
+		if srv == nil {
+			continue
+		}
 		err := srv.Stop(a.ctx)
 		if err != nil {
 			rerr = fmt.Errorf("%w,%w", rerr, err)

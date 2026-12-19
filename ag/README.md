@@ -85,18 +85,29 @@ func main() {
   ```
 - **类型隔离保护**：主容器中不提供 `ag_conf.IConfigurableEnvironment` 与 `ag.BootstrapBinder`；若业务组件误注入这两者，将在启动构造期直接报 `missing type` 失败。
 
-### 3.2 条件装配：`ag.ConditionalModule`
+### 3.2 条件装配：`ag.ConditionalModule` 与 `@Conditional` 谓词
 
-在 Bootstrap 完成、主容器构建之前计算条件谓词（可读取本地与远程配置中心里的配置）：
+在 Bootstrap 完成（本地 + 远程配置加载并解密完毕）、主容器构建之前计算条件谓词。`ag` 包提供了内置声明式谓词组合子（并支持在 `StagedModule.MainConditional` 中挂载）：
 
 ```go
 ag.Run(
-	agnacos.FxNacosConfigStagedModule(),
-	ag.ConditionalModule("kafka_consumer", func(env ag.IReadOnlyEnvironment) bool {
-		return env.GetProperty("feature.mq.enabled") == "true"
-	}, kafkaConsumerModule),
+	ag.ConditionalModule(
+		"kafka_consumer",
+		ag.AllConditions(
+			ag.OnPropertyEnabled("feature.mq.enable", false),
+			ag.OnPropertyNotEmpty("agsarama.brokers"),
+		),
+		kafkaConsumerModule,
+	),
 )
 ```
+
+内置 `contribute/*` 模块（通过 `aggo plugins` 生成 `zz_plugins_gen.go`，默认自动忽略 `// indirect` 传递依赖）均遵循 `@Conditional` 按需激活规则，业务无需手写 `With*` 或内部 `FxModule`：
+- `agnacos/auto`：Bootstrap 按需拉取配置；主容器分别按 `nacos.config.enable` + `nacos.config.serveraddr` 激活 `IConfigClient`（不要求 `dataids` 非空），按 `nacos.naming.enable` + `nacos.naming.serveraddr` 激活 `INamingClient`。
+- `aghertz/auto`：Client 按需惰性实例化；Server 仅在 `hertz.server.enable != false` 且存在注册路由（或显式设置 `hertz.server.enable: true` / `pprof: true`）时创建并监听端口。
+- `agkitex/auto`：同时覆盖 Server 与 Client；Client（`*KitexClientSuite`）惰性实例化，Server 仅在 `kitex.server.enable != false` 且存在注册的 Kitex 服务时启动。
+- `agdb/auto`：统一聚合 `FxAgDbModule` + `gormdb.FxAicGromdbModule`，仅在 `data.db.enable != false` 且 `data.db.user.dsn` 非空时激活。
+- `agredis/auto`、`agsarama/auto`：受 `*.enable` 控制且纯惰性实例化（业务未注入对应 Client 时不建连、不触发必填项报错）。
 
 > **约束**：可被条件排除的模块应为叶子模块；若其他必选模块硬依赖了被跳过的模块，框架会在 `missing type` 错误中自动附带被跳过的模块清单（`skipped conditional modules: [...]`）。
 

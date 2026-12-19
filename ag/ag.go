@@ -37,11 +37,13 @@ func getRegisteredModules() []any {
 }
 
 // StagedModule 描述一个同时向 bootstrap 容器与主容器贡献组件的模块化单元。
-// 业务代码只需在 ag.Run(...) 中引入一次，框架入口自动将 Bootstrap 切片送入引导容器、Main 切片送入主容器。
+// 业务代码只需在 ag.Run(...) 中引入一次，框架入口自动将 Bootstrap 切片送入引导容器、
+// Main 与满足条件的 MainConditional 送入主容器；同名 StagedModule 以显式后传入者覆盖先注册者。
 type StagedModule struct {
-	Name      string
-	Bootstrap []fx.Option
-	Main      []fx.Option
+	Name            string
+	Bootstrap       []fx.Option
+	Main            []fx.Option
+	MainConditional []ConditionalOpt
 }
 
 // BootstrapBinder 是仅在 bootstrap 容器中提供的无门槛配置绑定器，
