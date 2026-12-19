@@ -1,6 +1,9 @@
 package server
 
 import (
+	"strings"
+
+	"github.com/aif-go/ag-core/ag/ag_conf"
 	"github.com/aif-go/ag-core/ag/ag_server"
 	"github.com/aif-go/ag-core/contribute/aghertz/metadata"
 	ahregistry "github.com/aif-go/ag-core/contribute/aghertz/server/registry"
@@ -57,6 +60,9 @@ var FxAgHertzServerModule = fx.Module("fx_aghertz_server",
 )
 
 func hertzServerWrapper(s *AgHertzServer) ag_server.Server {
+	if s == nil || s.hertz == nil {
+		return nil
+	}
 	return s
 }
 
@@ -80,14 +86,23 @@ func FxNewHertsServerConfigSuite(fp FxInHertzServerConfigSuiteParam) ConfigSuite
 type FxInHertzServerConfigParam struct {
 	fx.In
 	HertzServerProperties *HertzServerProperties
-	Register              registry.Registry `optional:"true"`
+	Register              registry.Registry         `optional:"true"`
+	Routes                []*Route                  `group:"aghertz_route" ,optional:"true"`
+	Resolver              ag_conf.IPropertyResolver `optional:"true"`
 }
 
 // FxNewHertzServerConfigParam 通过注入器构建 HertzServerParam
 func FxNewHertzServerConfigParam(fp FxInHertzServerConfigParam) *HertzServerConfigParam {
+	explicitEnable := false
+	if fp.Resolver != nil {
+		v := strings.TrimSpace(fp.Resolver.GetProperty("hertz.server.enable"))
+		explicitEnable = strings.EqualFold(v, "true") || v == "1"
+	}
 	return &HertzServerConfigParam{
 		HertzServerProperties: fp.HertzServerProperties,
 		Register:              fp.Register,
+		Routes:                fp.Routes,
+		ExplicitEnable:        explicitEnable,
 	}
 }
 

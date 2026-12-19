@@ -38,36 +38,31 @@ func LoadLocalConfig(env IConfigurableEnvironment) (rerr error) {
 	return
 }
 
+// LoadLocalConfigRepeatable 加载本地配置并执行本地解密（可重复调用）。
 func LoadLocalConfigRepeatable(env IConfigurableEnvironment) (rerr error) {
-	// 加载本地配置文件
-	err := doLoadLocalConfig(env)
-	if err != nil {
-		rerr = err
-		return
+	if err := LoadLocalConfigFilesOnly(env); err != nil {
+		return err
 	}
-	// 解密LocalConfig
-	err = DecryptLocalConfig(env)
-	if err != nil {
-		rerr = err
-		return
-	}
-	return
+	return DecryptLocalConfig(env)
+}
+
+// LoadLocalConfigFilesOnly 仅加载本地配置文件（含 app.profile 对应文件），不触发解密，
+// 供 bootstrap 阶段在加密器就绪前先读取本地参数。
+func LoadLocalConfigFilesOnly(env IConfigurableEnvironment) error {
+	return doLoadLocalConfig(env)
 }
 
 func doLoadLocalConfig(env IConfigurableEnvironment) error {
-
 	slog.Info("--- LoadLocalConfig ---")
 	appConf := env.GetProperty(AppConfKey)
-	if appConf == "" {
-		// 获取当前main.go的目录
-		// dir, err := os.Getwd()
+	explicitConf := appConf != ""
+	if !explicitConf {
 		dir, err := os.Executable()
 		if err != nil {
 			return err
 		}
 		dir = filepath.Dir(dir)
 		appConf = filepath.Join(dir, "app.yml")
-		// slog.Warn("app.conf not found, will use default value:", appConf)
 		slog.Warn(fmt.Sprintf("app.conf not found, will use default value: %s", appConf))
 	}
 
@@ -80,15 +75,37 @@ func doLoadLocalConfig(env IConfigurableEnvironment) error {
 		return LoadConfigDir(env, appConf)
 	}
 
-	// 获取文件的路径
 	appConfFile, err := filepath.Abs(appConf)
 	if err != nil {
 		return err
 	}
 	slog.Info(fmt.Sprintf("config file: %s", appConfFile))
 
-	return LoadConfigFile(env, appConfFile)
+	if err := LoadConfigFile(env, appConfFile); err != nil {
+		return err
+	}
 
+	// 若配置了 app.profile（如 dev/sit/uat），尝试加载同目录下优先级更高的 profile 配置文件（app_{profile}.ext）
+	profile := strings.TrimSpace(env.GetProperty("app.profile"))
+	if profile != "" {
+		ext := filepath.Ext(appConfFile)
+		base := strings.TrimSuffix(appConfFile, ext)
+		profileFile := fmt.Sprintf("%s_%s%s", base, profile, ext)
+		if pfi, perr := os.Stat(profileFile); perr == nil && !pfi.IsDir() {
+			slog.Info(fmt.Sprintf("profile config file: %s", profileFile))
+			ps, err := NewPropertySourceFromFile(profileFile)
+			if err != nil {
+				return err
+			}
+			// 插入在基础本地文件之前，使 profile 配置覆盖基础配置
+			baseSourceName := fmt.Sprintf("%s-%s", SourceKeyLocalPrefix, appConfFile)
+			if err := env.GetPropertySources().AddBefore(baseSourceName, ps); err != nil {
+				env.GetPropertySources().AddLast(ps)
+			}
+		}
+	}
+
+	return nil
 }
 
 func LoadConfigFile(env IConfigurableEnvironment, appConfFile string) error {
@@ -97,14 +114,7 @@ func LoadConfigFile(env IConfigurableEnvironment, appConfFile string) error {
 		return err
 	}
 	env.GetPropertySources().AddLast(propertySource)
-
-	// decryptSource, err := BuildDecryptForPropertySource(propertySource)
-	// if err != nil {
-	// 	return err
-	// }
-	// env.GetPropertySources().AddBefore(propertySource.GetName(), decryptSource)
 	return nil
-
 }
 
 func LoadConfigDir(env IConfigurableEnvironment, appConfFile string) error {

@@ -25,10 +25,10 @@ var FxKitexServerBaseModule = fx.Module("fx_kitex_server_base",
 		FxBuilderKitexServerSuite,
 		// 使用服务器套件创建kitex服务器
 		NewKitexServerWithSuite,
-		// 包装为kitex服务为agkitex服务，提供ag_app服务启动入口
+		NewAgKitexServer,
+		// 包装为kitex服务为agkitex服务，提供ag_app服务启动入口（无注册服务时返回 untyped nil 跳过启动）
 		fx.Annotate(
-			NewAgKitexServer,
-			fx.As(new(ag_server.Server)),
+			kitexServerWrapper,
 			fx.ResultTags(`group:"ag_servers"`),
 		),
 
@@ -47,6 +47,13 @@ var FxKitexServerBaseModule = fx.Module("fx_kitex_server_base",
 	),
 )
 
+func kitexServerWrapper(s *AgKitexServer) ag_server.Server {
+	if s == nil || s.KitexServer == nil {
+		return nil
+	}
+	return s
+}
+
 // FxInKitexServerParams fx注入的服务器参数
 type FxInKitexServerParams struct {
 	fx.In
@@ -58,7 +65,10 @@ type FxInKitexServerParams struct {
 	Config *KitexServerProperties
 
 	// 服务注册器
-	Registry registry.Registry
+	Registry registry.Registry `optional:"true"`
+
+	// 业务已注册的 Kitex 服务列表
+	Registries []*AgKitexServiceRegistry `group:"ag_kitex_service_registry"`
 
 	// 中间件(原始)
 	Middlewares []endpoint.Middleware `group:"kitex_server_middlewares",optional:"true"`
@@ -73,6 +83,7 @@ func FxNewKitexServerSuiteBuilder(params FxInKitexServerParams) (*KitexServerSui
 		// ServerOptions:          params.ServerOptions,
 		Properties:             params.Config,
 		Registry:               params.Registry,
+		Registries:             params.Registries,
 		Middlewares:            params.Middlewares,
 		PrioritizedMiddlewares: params.PrioritizedMiddlewares,
 	}
@@ -133,6 +144,9 @@ func FxNewKitexServiceRegistryHolder(params FxInKitexServiceRegistryParams) *AgK
 
 // FxInvokerKitexServiceRegistryHolder 调用fx服务注册器持有者注册服务
 func FxInvokerKitexServiceRegistryHolder(holder *AgKitexServiceRegistryHolder, kitexServer server.Server) error {
+	if kitexServer == nil || holder == nil || len(holder.Registries) == 0 {
+		return nil
+	}
 	return holder.RegisterService(kitexServer)
 }
 

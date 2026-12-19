@@ -1,9 +1,12 @@
 package agdb
 
 import (
-	ag_service "github.com/aif-go/ag-core/ag/ag_service"
 	"context"
+	"errors"
 	"fmt"
+
+	ag_service "github.com/aif-go/ag-core/ag/ag_service"
+	"go.uber.org/fx"
 )
 
 const (
@@ -14,6 +17,11 @@ type transactionPropagationKey struct{}
 
 type TransactionMiddlewareProvider struct {
 	tm TransactionManager
+}
+
+type FxInTransactionMiddleware struct {
+	fx.In
+	TM TransactionManager `optional:"true"`
 }
 
 func TransactionPreOpt(callInfo *ag_service.CallInfo) error {
@@ -45,8 +53,12 @@ func TransactionPreOpt(callInfo *ag_service.CallInfo) error {
 	return nil
 }
 
+// FxNewTransactionMiddlewareProvider 允许 TransactionManager 为可选依赖，无 DB 服务不会在启动期因全局中间件注入失败。
+func FxNewTransactionMiddlewareProvider(in FxInTransactionMiddleware) ag_service.MiddlewareProvider {
+	return NewTransactionMiddlewareProvider(in.TM)
+}
+
 // NewTransactionMiddlewareProvider creates and returns a new TransactionMiddlewareProvider instance.
-// func NewTransactionMiddlewareProvider(tm TransactionManager) *TransactionMiddlewareProvider {
 func NewTransactionMiddlewareProvider(tm TransactionManager) ag_service.MiddlewareProvider {
 	return &TransactionMiddlewareProvider{tm: tm}
 }
@@ -59,6 +71,9 @@ func (p *TransactionMiddlewareProvider) Condition(callInfo *ag_service.CallInfo)
 func (p *TransactionMiddlewareProvider) Middleware() ag_service.MiddlewareFunc {
 	return func(next ag_service.Endpoint) ag_service.Endpoint {
 		return func(ctx context.Context, req interface{}) (resp interface{}, rerr error) {
+			if p.tm == nil {
+				return nil, errors.New("agdb: transaction requested on service method, but TransactionManager (data.db) is not configured")
+			}
 			// 获取调用信息注册的事务传播方式
 			cinfo := ag_service.GetCallInfoFromContext(ctx)
 			// tp := TransactionRegistry.GetTransactionFlagForCall(cinfo)

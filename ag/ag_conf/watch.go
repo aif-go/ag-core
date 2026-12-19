@@ -6,8 +6,11 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/aif-go/ag-core/ag/ag_crypto"
 )
 
+// Deprecated: use container-managed *WatcherManager via NewWatcherManagerInstance.
 var WatcherM *WatcherManager
 
 // var global_watcherChan = make(chan Watcher, 512) // TODO 评估该缓存方式的可行性
@@ -16,8 +19,8 @@ type ConfigChangeListener func(k, v string)
 type ChangePropertySources func(propertySources []IPropertySource)
 
 // RegisterWatcher 注册watcher
+// Deprecated: use (*WatcherManager).RegisterWatcher on the injected instance.
 func RegisterWatcher(w Watcher) {
-	// global_watcherChan <- w
 	WatcherM.watcherChan <- w
 }
 
@@ -53,24 +56,57 @@ type WatcherManager struct {
 	watchersLock   sync.RWMutex
 	closeOnce      sync.Once
 
-	readyed bool
+	decryptOpts DecryptOptions
+	readyed     bool
 }
 
+// NewWatcherManagerInstance 创建独立的 WatcherManager 实例，不写入包级全局变量。
+func NewWatcherManagerInstance(env IConfigurableEnvironment) *WatcherManager {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &WatcherManager{
+		ctx:            ctx,
+		cancel:         cancel,
+		env:            env,
+		refreshMap:     make(map[string][]func(k, v string)),
+		refreshChan:    make(chan []IPropertySource, 50),
+		watcherChan:    make(chan Watcher, 512),
+		watchers:       make([]Watcher, 0),
+		refreshMapLock: sync.RWMutex{},
+		watchersLock:   sync.RWMutex{},
+		decryptOpts:    DecryptOptions{Registry: ag_crypto.DefaultRegistry()},
+		readyed:        true,
+	}
+}
+
+// SetDecryptOptions 配置运行期热刷新时使用的解密注册表与严格模式选项。
+func (wm *WatcherManager) SetDecryptOptions(opts DecryptOptions) {
+	wm.watchersLock.Lock()
+	defer wm.watchersLock.Unlock()
+	wm.decryptOpts = opts
+}
+
+// Run 启动 WatcherManager 事件循环。
+func (wm *WatcherManager) Run(ctx context.Context) error {
+	return wm.run(ctx)
+}
+
+// Close 关闭 WatcherManager 及所有已注册的 Watcher。
+func (wm *WatcherManager) Close() {
+	wm.close()
+}
+
+// NotifyChange 将配置中心推送的新属性源送入热刷新队列。
+func (wm *WatcherManager) NotifyChange(propertySources []IPropertySource) {
+	if len(propertySources) == 0 {
+		return
+	}
+	wm.changePropertySources(propertySources)
+}
+
+// NewConfigWatcherManager 初始化并返回全局 WatcherManager（过渡兼容入口）。
+// Deprecated: use NewWatcherManagerInstance.
 func NewConfigWatcherManager(env IConfigurableEnvironment) *WatcherManager {
 	ctx, cancel := context.WithCancel(context.Background())
-
-	// watcher := &WatcherManager{
-	// 	ctx:            ctx,
-	// 	cancel:         cancel,
-	// 	env:            env,
-	// 	refreshMap:     make(map[string][]func(k, v string)),
-	// 	refreshChan:    make(chan []IPropertySource, 50),
-	// 	watcherChan:    global_watcherChan,
-	// 	watchers:       make([]Watcher, 0),
-	// 	refreshMapLock: sync.RWMutex{},
-	// 	watchersLock:   sync.RWMutex{},
-	// }
-	// WatcherM = watcher
 	WatcherM.ctx = ctx
 	WatcherM.cancel = cancel
 	WatcherM.env = env

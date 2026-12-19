@@ -12,8 +12,13 @@ type ConfigSuite interface {
 // WithConfigSuite 将 Suite 中的选项应用到 Hertz 服务器配置中。
 func WithConfigSuite(suite ConfigSuite) config.Option {
 	return config.Option{F: func(o *config.Options) {
+		if suite == nil {
+			return
+		}
 		for _, op := range suite.Options() {
-			op.F(o)
+			if op != nil && op.F != nil {
+				op.F(o)
+			}
 		}
 	}}
 }

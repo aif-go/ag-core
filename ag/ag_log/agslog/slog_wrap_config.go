@@ -147,7 +147,7 @@ func (b *Builder) Build() (*slog.Logger, error) {
 		b.props = &AgSlogProperties{IsDefault: true} // Default properties
 	}
 
-	logger, err := b.initTopLogger()
+	logger, err := b.initTopLogger(false)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,23 @@ func (b *Builder) Build() (*slog.Logger, error) {
 	return logger, nil
 }
 
-func (b *Builder) initTopLogger() (*slog.Logger, error) {
+// Rebuild 重新解析顶层 handler 并强制更新 TopLogger（用于主容器追加外部日志插件后生效）。
+func (b *Builder) Rebuild() (*slog.Logger, error) {
+	if b.props == nil {
+		b.props = &AgSlogProperties{IsDefault: true}
+	}
+
+	logger, err := b.initTopLogger(true)
+	if err != nil {
+		return nil, err
+	}
+
+	b.tryReplaceNamedHandler()
+
+	return logger, nil
+}
+
+func (b *Builder) initTopLogger(force bool) (*slog.Logger, error) {
 	// 替换top handler
 	topLog := TopLogger()
 	if topLog == nil {
@@ -167,7 +183,7 @@ func (b *Builder) initTopLogger() (*slog.Logger, error) {
 	thandler := topLog.Handler()
 	th, ok := thandler.(*ReplaceableHandler)
 	if ok {
-		if th.IsReplaced() {
+		if !force && th.IsReplaced() {
 			return topLog, nil
 		}
 	} else {
@@ -218,7 +234,11 @@ func (b *Builder) initTopLogger() (*slog.Logger, error) {
 
 	rhandler = b.wrapNamedHandlerIfNeed(const_topLoggerName, rhandler)
 
-	th.ReplaceHandler(rhandler)
+	if force {
+		th.ForceReplaceHandler(rhandler)
+	} else {
+		th.ReplaceHandler(rhandler)
+	}
 
 	// 是否设置当前log实现为slog默认实现，将直接替换slo的全局默认调用
 	if b.props.IsDefault && !unsetDefault {

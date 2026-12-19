@@ -38,10 +38,18 @@ func (rh *ReplaceableHandler) Original() slog.Handler {
 	return *hl
 }
 
-// ReplaceHandler 替换handler
+// ReplaceHandler 替换handler（仅首次生效）
 // 注意：替换后，旧的handler会被释放 TODO 原WithAttrs/WithGroup会被丢失
 func (rh *ReplaceableHandler) ReplaceHandler(handler slog.Handler) {
 	if rh.replaced.Load() {
+		return
+	}
+	rh.ForceReplaceHandler(handler)
+}
+
+// ForceReplaceHandler 强制替换 handler（用于主容器补充挂载额外日志插件后热切换顶层 handler）。
+func (rh *ReplaceableHandler) ForceReplaceHandler(handler slog.Handler) {
+	if handler == nil {
 		return
 	}
 	rh.handler.Store(&handler)

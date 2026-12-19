@@ -30,8 +30,6 @@ func (wm *WatcherManager) refreshPropertySources(propertySources []IPropertySour
 func (wm *WatcherManager) doRefreshPropertySource(rpss []IPropertySource) {
 	env := wm.env
 	pss := env.GetPropertySources()
-	// 1. 获取所有有变化的key
-	// changeskv := make(map[string]interface{})
 	changeskeys := make([]string, 0)
 	for _, ps := range rpss {
 		psbefor := pss.Get(ps.GetName())
@@ -39,44 +37,30 @@ func (wm *WatcherManager) doRefreshPropertySource(rpss []IPropertySource) {
 			slog.Warn(fmt.Sprintf("refreshPropertySources not found propertySource name=%s, will be ignore!!!", ps.GetName()))
 			continue
 		}
-		befor := psbefor.GetSource()
-		after := ps.GetSource()
-		changs := changes(befor, after)
-		dps, err := BuildDecryptForPropertySource(ps)
-		// err := DecryptConfigSource(env, ps) // 密码解密Source更新
+
+		// 解密新属性源
+		dps, _, err := BuildDecryptForPropertySourceWithRegistry(ps, wm.decryptOpts.Registry, wm.decryptOpts)
 		if err != nil {
 			slog.Error(fmt.Sprintf("refreshPropertySources DecryptConfigSource err source:%s, will be ignore!!!, err:%v, ", ps.GetName(), err))
 			continue
 		}
 
-		psexist := pss.ContainsSource(ps)
+		// 计算解密后的有效键值差异（旧原源+旧解密副本 vs 新原源+新解密副本）
+		oldDecName := fmt.Sprintf("%s_%s", SourceKeyDecryptPrefix, ps.GetName())
+		oldDps := pss.Get(oldDecName)
+		beforEffective := effectiveSourceMap(psbefor, oldDps)
+		afterEffective := effectiveSourceMap(ps, dps)
+		changs := changes(beforEffective, afterEffective)
 
-		if psexist {
-			// 更新配置源
-			err = pss.ReplaceSource(ps)
-			if err != nil {
-				slog.Error(fmt.Sprintf("refreshPropertySources ReplaceSource err source:%s, will be ignore!!!, err:%v, ", ps.GetName(), err))
-				continue
-			}
-
-			if len(dps.GetSource()) > 0 {
-				err = pss.AddBefore(ps.GetName(), dps)
-				if err != nil {
-					slog.Error(fmt.Sprintf("refreshPropertySources AddDecryptSource err source:%s, will be ignore!!!, err:%v, ", ps.GetName(), err))
-				}
-			} else {
-				pss.RemoveIfPresent(dps.GetName())
-			}
-		} else {
-			slog.Error(fmt.Sprintf("refreshPropertySources propertySource name=%s is not exist, will be ignore!!!", ps.GetName()))
+		// 在单次写锁内原子成对替换原源与解密副本，消除并发穿透读到密文的空窗期
+		if err := pss.UpsertSourcePair(ps, dps); err != nil {
+			slog.Error(fmt.Sprintf("refreshPropertySources UpsertSourcePair err source:%s, will be ignore!!!, err:%v, ", ps.GetName(), err))
 			continue
 		}
 
-		for key, _ := range changs {
-			// changeskv[key] = val
+		for key := range changs {
 			changeskeys = append(changeskeys, key)
 		}
-
 	}
 
 	if len(changeskeys) == 0 {
@@ -112,6 +96,21 @@ func (wm *WatcherManager) doRefreshPropertySource(rpss []IPropertySource) {
 		}
 	}
 
+}
+
+func effectiveSourceMap(raw IPropertySource, dec IPropertySource) map[string]interface{} {
+	merged := make(map[string]interface{})
+	if raw != nil {
+		for k, v := range raw.GetSource() {
+			merged[k] = v
+		}
+	}
+	if dec != nil {
+		for k, v := range dec.GetSource() {
+			merged[k] = v
+		}
+	}
+	return merged
 }
 
 func changes(befor, after map[string]interface{}) map[string]interface{} {

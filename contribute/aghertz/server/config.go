@@ -14,6 +14,7 @@ import (
 
 // HertzServerProperties is the properties of the Hertz server.
 type HertzServerProperties struct {
+	Enable        bool   // Whether to enable Hertz HTTP server.
 	Host          string // Host to bind the Hertz server to.
 	Port          int    // Port to bind the Hertz server to.
 	AdaptivePort  bool   // Whether to enable adaptive port.
@@ -109,6 +110,7 @@ func buildHertzRegInfo(props *HertzServerProperties, port int) (*registry.Info, 
 
 func defaultHertzServerProperties() *HertzServerProperties {
 	return &HertzServerProperties{
+		Enable:        true,
 		Host:          "0.0.0.0",
 		Port:          consts.DefaultHertzOriginPort,
 		AdaptivePort:  false,

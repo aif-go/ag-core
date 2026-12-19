@@ -181,6 +181,70 @@ func (m *MutablePropertySources) RemoveIfPresent(toDelName string) {
 	m.removeIfPresent(toDelName)
 }
 
+// UpsertSourcePair 在单次写锁内原子替换或追加原属性源及其配对解密副本，消除并发读取时穿透读到密文的空窗期。
+// 若 raw 已存在则原地替换，否则追加到末尾；当 decrypted 非空且含有解密键时，确保其紧邻 raw 之前；否则移除旧解密副本。
+func (m *MutablePropertySources) UpsertSourcePair(raw IPropertySource, decrypted IPropertySource) error {
+	if raw == nil {
+		return fmt.Errorf("raw property source is nil")
+	}
+	m.lock.Lock()
+	defer m.lock.Unlock()
+
+	rawName := raw.GetName()
+	if idx := m.indexOfName(rawName); idx >= 0 {
+		m.propertySourceList.Set(idx, raw)
+	} else {
+		m.propertySourceList.Add(raw)
+	}
+	m.syncDecryptedPairLocked(rawName, decrypted)
+	return nil
+}
+
+// InsertSourcePairAt 在单次写锁内将原属性源及其配对解密副本原子插入到 anchor 指定位置（after=true 插入其后，否则其前）。
+// 若 anchor 不存在则返回错误；若 raw 已存在则先替换再同步解密副本。
+func (m *MutablePropertySources) InsertSourcePairAt(anchor string, after bool, raw IPropertySource, decrypted IPropertySource) error {
+	if raw == nil {
+		return fmt.Errorf("raw property source is nil")
+	}
+	rawName := raw.GetName()
+	if anchor == rawName {
+		return fmt.Errorf("PropertySource named '%s' cannot be added relative to itself", anchor)
+	}
+
+	m.lock.Lock()
+	defer m.lock.Unlock()
+
+	if idx := m.indexOfName(rawName); idx >= 0 {
+		m.propertySourceList.Set(idx, raw)
+	} else {
+		anchorIdx := m.indexOfName(anchor)
+		if anchorIdx == -1 {
+			return fmt.Errorf("PropertySource named '%s' not found", anchor)
+		}
+		insertIdx := anchorIdx
+		if after {
+			insertIdx = anchorIdx + 1
+		}
+		m.propertySourceList.AddIndex(insertIdx, raw)
+	}
+	m.syncDecryptedPairLocked(rawName, decrypted)
+	return nil
+}
+
+func (m *MutablePropertySources) syncDecryptedPairLocked(rawName string, decrypted IPropertySource) {
+	if decrypted == nil {
+		return
+	}
+	decName := decrypted.GetName()
+	m.removeIfPresent(decName)
+	if len(decrypted.GetSource()) == 0 {
+		return
+	}
+	if idx := m.indexOfName(rawName); idx >= 0 {
+		m.propertySourceList.AddIndex(idx, decrypted)
+	}
+}
+
 // Deprecated: 非并发安全的，不可外部调用
 func (m *MutablePropertySources) removeIfPresent(toDelName string) {
 	// m.lock.Lock()

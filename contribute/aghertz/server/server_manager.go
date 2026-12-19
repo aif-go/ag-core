@@ -22,6 +22,9 @@ func (m *ServerConfigurator) AddRoute(route *Route) {
 }
 
 func (m *ServerConfigurator) InitHertzServer() error {
+	if m == nil || m.Server == nil {
+		return nil
+	}
 	// 应用服务器选项
 	err := m.ApplyServerOptions()
 	if err != nil {
